@@ -94,6 +94,16 @@ image-push: ## Build and push multi-arch container image
 		--tag $(IMAGE):latest \
 		.
 
+##@ E2E
+
+.PHONY: test-e2e
+test-e2e: ## Run the e2e scenarios against an existing cluster (KUBE_CONTEXT)
+	./test/scripts/test-e2e.sh
+
+.PHONY: test-e2e-focus
+test-e2e-focus: ## Run one e2e scenario (E2E_FOCUS=TestMemberDies)
+	E2E_FOCUS=$(E2E_FOCUS) ./test/scripts/test-e2e.sh
+
 ##@ CI Helpers
 
 .PHONY: ci-lint
