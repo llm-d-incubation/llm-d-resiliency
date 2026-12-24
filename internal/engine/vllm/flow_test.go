@@ -6,11 +6,9 @@ package vllm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +18,6 @@ import (
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/controller/enginefault"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
-	"github.com/llm-d/llm-d-resiliency-operator/internal/journal"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/telemetry"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
@@ -105,44 +102,37 @@ func removedRanks(payload map[string]any) map[int]bool {
 	return removed
 }
 
-type memoryJournal struct {
+type memoryStore struct {
 	mu      sync.Mutex
-	data    []byte
+	last    *enginefault.Record
 	version int
 }
 
-//nolint:gocritic // The contract returns the record, its version and an error.
-func (store *memoryJournal) Load(context.Context) ([]byte, string, error) {
+func (store *memoryStore) Load(context.Context) (*enginefault.Record, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if store.version == 0 {
-		return nil, "", nil
-	}
-	return slices.Clone(store.data), strconv.Itoa(store.version), nil
+	return store.last.Clone(), nil
 }
 
-func (store *memoryJournal) Save(_ context.Context, data []byte, version string) (string, error) {
+func (store *memoryStore) Save(_ context.Context, record *enginefault.Record) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if (store.version == 0 && version != "") || (store.version > 0 && version != strconv.Itoa(store.version)) {
-		return "", journal.ErrConflict
-	}
 	store.version++
-	store.data = slices.Clone(data)
-	return strconv.Itoa(store.version), nil
+	store.last = record.Clone()
+	return nil
 }
 
-func (store *memoryJournal) record(t *testing.T) enginefault.Record {
+func (store *memoryStore) saved(t *testing.T) enginefault.Record {
 	t.Helper()
-	var record enginefault.Record
-	data, _, err := store.Load(t.Context())
-	if err == nil {
-		err = json.Unmarshal(data, &record)
-	}
+	record, err := store.Load(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return record
+	if record == nil {
+		t.Fatal("no record was saved")
+		return enginefault.Record{}
+	}
+	return *record
 }
 
 type lwsToday struct {
@@ -151,8 +141,11 @@ type lwsToday struct {
 	resetCall int
 }
 
-func (wl *lwsToday) Discover(context.Context) (workload.Group, error) {
-	return workload.Group{Pods: slices.Clone(wl.pods)}, nil
+func (wl *lwsToday) Discover(context.Context) (workload.Discovery, error) {
+	return workload.Discovery{
+		Target: workload.Target{Name: "today", UID: "t1"},
+		Groups: []workload.Group{{Pods: slices.Clone(wl.pods)}},
+	}, nil
 }
 
 func (wl *lwsToday) Reset(context.Context, []workload.PodRef) error {
@@ -174,7 +167,7 @@ type flow struct {
 	fleet *fleet
 	sim   *cluster
 	wl    *lwsToday
-	store *memoryJournal
+	store *memoryStore
 	fsm   enginefault.Controller
 }
 
@@ -196,9 +189,10 @@ func newFlowLayout(t *testing.T, pods, perPod int) *flow {
 func newFlowLayoutWith(t *testing.T, pods, perPod int, applyTimeout time.Duration) *flow {
 	t.Helper()
 	test := newFleet(t, pods, perPod)
-	run := &flow{t: t, fleet: test, sim: newCluster(test), wl: &lwsToday{pods: test.pods}, store: &memoryJournal{}}
+	run := &flow{t: t, fleet: test, sim: newCluster(test), wl: &lwsToday{pods: test.pods}, store: &memoryStore{}}
 	config := enginefault.Defaults()
 	config.PollInterval, config.DiagnosisTimeout, config.ApplyTimeout = time.Millisecond, time.Second, applyTimeout
+	config.ConfirmWindow = time.Millisecond
 	fsm, err := enginefault.New(t.Context(), run.wl, test.eng, run.store, telemetry.New(logr.Discard(), time.Minute), config)
 	if err != nil {
 		t.Fatal(err)
@@ -210,19 +204,29 @@ func newFlowLayoutWith(t *testing.T, pods, perPod int, applyTimeout time.Duratio
 	return run
 }
 
+// group is the replica the flow's workload reports.
+func (run *flow) group() *workload.Group {
+	discovery, err := run.wl.Discover(run.t.Context())
+	if err != nil || len(discovery.Groups) == 0 {
+		run.t.Fatalf("discover: %v", err)
+	}
+	return &discovery.Groups[0]
+}
+
 func (run *flow) until(what string, done func(enginefault.Record) bool) enginefault.Record {
 	run.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := run.fsm.Step(run.t.Context()); err != nil {
+		group := run.group()
+		if err := run.fsm.Reconcile(run.t.Context(), group, run.fleet.eng.Observe(run.t.Context(), group.Pods)); err != nil {
 			run.t.Logf("step: %v", err)
 		}
-		if record := run.store.record(run.t); done(record) {
+		if record := run.store.saved(run.t); done(record) {
 			return record
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	run.t.Fatalf("never %s: %+v, applies %v", what, run.store.record(run.t), run.sim.applies)
+	run.t.Fatalf("never %s: %+v, applies %v", what, run.store.saved(run.t), run.sim.applies)
 	return enginefault.Record{}
 }
 

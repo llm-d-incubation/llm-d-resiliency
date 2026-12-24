@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
+	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
 
 type Controller interface {
-	Step(ctx context.Context) error
+	Reconcile(ctx context.Context, group *workload.Group, observation engine.Observation) error
 }
 
 type Config struct {
@@ -22,7 +23,11 @@ type Config struct {
 	VerifyTimeout    time.Duration
 	UnseenTimeout    time.Duration
 	FlapWindow       time.Duration
+	ConfirmWindow    time.Duration
+	MaxAttempts      int32
 	CapacityRestore  CapacityRestore
+	// ReconcileAfter is how long a set waits before it is reconciled again when nothing was scheduled.
+	ReconcileAfter time.Duration
 	// DryRun decides as usual but only records what it would do. See docs/components/controller.md#dry-run.
 	DryRun bool
 }
@@ -52,14 +57,31 @@ const (
 	Rejected  MemberState = "rejected"
 )
 
+// CallRecord is the last call the controller made for this replica, and how many times it has tried.
+type CallRecord struct {
+	Kind     string    `json:"kind"`
+	Started  time.Time `json:"started,omitzero"`
+	Attempts int32     `json:"attempts,omitempty"`
+	Result   string    `json:"result,omitempty"`
+	Message  string    `json:"message,omitempty"`
+}
+
+// ActionKind and ActionResult are the values a CallRecord carries.
+const (
+	CallApply  = "Apply"
+	CallRetry  = "Retrying"
+	CallActive = "InProgress"
+	CallDone   = "Succeeded"
+	CallFailed = "Failed"
+)
+
 type PodRecord struct {
 	Name     string `json:"name"`
 	Identity string `json:"identity"`
-	Node     string `json:"node,omitempty"`
 	Removing bool   `json:"removing,omitempty"`
 }
 
-// Record is what the journal stores.
+// Record is one replica's entry in the EngineGroupSet status.
 type Record struct {
 	Phase  Phase     `json:"phase"`
 	Since  time.Time `json:"since"`
@@ -67,6 +89,9 @@ type Record struct {
 
 	Pods    map[string]PodRecord            `json:"pods"`
 	Members map[engine.MemberID]MemberState `json:"members"`
+
+	Plan      *engine.Plan `json:"plan,omitempty"`
+	PlanSince time.Time    `json:"plan_since,omitzero"`
 
 	Reconfig      *engine.Reconfig    `json:"reconfig,omitempty"`
 	ReconfigSince time.Time           `json:"reconfig_since,omitzero"`
@@ -76,10 +101,9 @@ type Record struct {
 	LastNoChangeReconfig time.Time `json:"last_no_change_reconfig,omitzero"`
 	VerifyFailedSince    time.Time `json:"verify_failed_since,omitzero"`
 	UnseenSince          time.Time `json:"unseen_since,omitzero"`
-	UnseenByDiscover     bool      `json:"unseen_by_discover,omitempty"`
-	RecreateStopped      bool      `json:"recreate_stopped,omitempty"`
 
-	Incident *Incident `json:"incident,omitempty"`
+	LastCall *CallRecord `json:"last_call,omitempty"`
+	Incident *Incident   `json:"incident,omitempty"`
 
 	// WouldDo is the action a dry run skipped on the last poll.
 	WouldDo string `json:"would_do,omitempty"`

@@ -27,7 +27,7 @@
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Healthy"}
           ],
-          "journal": "serving; admitted dp0@identity-a1 dp1@identity-b1 dp2@identity-c1; rejected dp3@identity-d1",
+          "status": "serving; admitted dp0@identity-a1 dp1@identity-b1 dp2@identity-c1; rejected dp3@identity-d1",
           "pods": {"pod-3": {"dp3": {"state": "dead", "membership": "rejected", "status": "healthy", "health": 503}}}
         },
         {
@@ -48,7 +48,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "in": "admitted dp0, dp1, dp2", "out": "Change: remove dp1@identity-b1"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {"to": "driver", "call": "Probe(observation)", "out": "no serving rank; no HTTP requests"}
           ],
           "internal": "Observe still reads the retained dp3 API. Plan considers only admitted ranks dp0, dp1 and dp2."
@@ -70,7 +70,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp1"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig iro-ft-2; participants and removed identities; phase recovering"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig iro-ft-2; participants and removed identities; phase recovering"},
             {
               "to": "driver",
               "call": "Apply(observation, reconfig)",
@@ -80,7 +80,7 @@
                 {"call": "POST /v1/fault_tolerance/apply", "in": "to dp0, dp2; {\"instruction\":\"scale_down\",\"request_id\":\"iro-ft-2\",\"params\":{\"removed_dp_ranks\":[1]}}", "out": "202 from each participant; instruction queued"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "acceptances of iro-ft-2"}
+            {"to": "status", "call": "Save(record)", "in": "acceptances of iro-ft-2"}
           ]
         },
         {
@@ -100,7 +100,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp2])",
@@ -109,12 +109,12 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200 from each member; usage.completion_tokens=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification cleared; incident closed"}
+            {"to": "status", "call": "Save(record)", "in": "verification cleared; incident closed"}
           ]
         },
         {
           "title": "Capacity stays short",
-          "note": "vLLM cannot add ranks: both failed Pods stay as they are, their GPUs held until the next group. With --ft-capacity-restore=reset-all IRO resets the group instead.",
+          "note": "vLLM cannot add ranks: both failed Pods stay as they are, their GPUs held until the next group. With capacityRestore set to reset-all IRO resets the group instead.",
           "phase": "serving",
           "calls": [
             {"to": "workload", "call": "Discover()", "out": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d1)"},
@@ -130,9 +130,9 @@
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Healthy"},
             {"to": "driver", "call": "Capabilities()", "out": "Grow: no"},
-            {"to": "journal", "call": "Save(record)", "in": "membership updated: excluded members on kept Pods become rejected"}
+            {"to": "status", "call": "Save(record)", "in": "membership updated: excluded members on kept Pods become rejected"}
           ],
-          "journal": "serving; admitted dp0@identity-a1 dp2@identity-c1; rejected dp1@identity-b1 dp3@identity-d1",
+          "status": "serving; admitted dp0@identity-a1 dp2@identity-c1; rejected dp1@identity-b1 dp3@identity-d1",
           "decision": "With reset-pod and Grow=false, IRO keeps Pods containing only excluded members and records those members as rejected.",
           "pods": {"pod-1": {"dp1": {"state": "dead", "membership": "rejected", "status": "healthy", "health": 503}}}
         }

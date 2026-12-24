@@ -18,7 +18,6 @@ specific to an engine or a workload stays behind its plugin.
 | Component | Owns | Must not know | Doc |
 |---|---|---|---|
 | Controller | phases, deadlines, durability, whether it is still the same group, connecting Pods to members, resets, bringing capacity back, checks on every plan | engine states, what a member is inside the engine, Pod layout | [controller.md](controller.md) |
-| Journal | durable controller state, one writer at a time | what the bytes mean | [journal.md](journal.md) |
 | Telemetry | logs, metrics, Events, incident records, readiness. Best-effort, never read back. | how recovery decides anything | [telemetry.md](telemetry.md) |
 | Workload | reporting the group's Pods as they are now, resetting some Pods or all of them, releasing Pods, writing the controller's active ports to the routing annotation | engine members, what the ports mean, engine processes, anything from before | [workload.md](workloads/index.md) |
 | Engine driver | reporting which members run on each Pod and their state, sending reconfigs, inference probes | phases, deadlines, Kubernetes, anything from before | [engine.md](engines/index.md#interface) |
@@ -61,7 +60,7 @@ Two kinds of action, with opposite delivery rules:
 | `Reconfig` | [engine.md](engines/index.md#objects) | controller | engine driver, engine policy |
 | `Acceptance` | [engine.md](engines/index.md#objects) | engine driver | controller |
 | `Plan`, `Progress` | [engine.md](engines/index.md#objects) | engine policy | controller |
-| `Config`, `Record`, `Phase`, `MemberState`, `PodRecord` | [controller.md](controller.md#objects) | controller | journal (as bytes), telemetry |
+| `Config`, `Record`, `Phase`, `MemberState`, `PodRecord` | [controller.md](controller.md#objects) | controller | the `EngineGroupSet` status (as JSON), telemetry |
 | `Recorder`, `Incident`, `Outcome`, `Durations`, `ResetReason` | [telemetry.md](telemetry.md#objects), code in `internal/controller/enginefault` | controller | telemetry |
 
 ## Code layout
@@ -70,27 +69,30 @@ Every file the design needs, and the PR that brings it.
 
 | File | Holds | Comes with |
 |---|---|---|
+| `api/v1alpha1/enginegroupset_types.go` | `EngineGroupSet` and its status types | namespaced controller |
 | `internal/workload/workload.go` | `Workload` and its objects | contracts (#32) |
 | `internal/engine/engine.go` | `Engine`, `Driver`, `Policy` and their objects | contracts (#32) |
-| `internal/journal/journal.go` | `Journal` | contracts (#32) |
 | `internal/controller/enginefault/controller.go` | `Controller`, `Config`, `Record` | contracts (#32) |
 | `internal/controller/enginefault/recorder.go` | `Recorder`, `Incident` | contracts (#32) |
-| `internal/controller/enginefault/step.go` | `New` and `Step`: phases, reading Discover, connecting members, checks | controller (#11) |
+| `internal/controller/enginefault/reconciler.go` | `Reconciler` and `Session`: triggers, status saves, conditions | namespaced controller |
+| `internal/controller/enginefault/observer.go` | the observer that reads every member of every set | namespaced controller |
+| `internal/controller/enginefault/reconcile.go` | one reconcile of a replica: phases, checks, reconfigs, resets | controller (#11) |
 | `internal/controller/enginefault/reconfig.go` | sending and watching reconfigs, plan checks, `Verify`, `ResetAll` | controller (#11) |
 | `internal/controller/enginefault/capacity.go` | restoring capacity | controller (#11) |
+| `internal/controller/enginefault/policy.go` | the policies ConfigMap | namespaced controller |
+| `internal/controller/enginefault/status.go` | the record as `status.groups` entries | namespaced controller |
+| `internal/controller/enginefault/status_store.go`, `store.go` | `Store` on the status subresource, per-entry conflicts | namespaced controller |
 | `internal/controller/enginefault/incident.go` | incident records | controller (#11) |
-| `internal/controller/enginefault/runner.go` | the leader-elected loop that calls `Step` | controller (#11) |
-| `internal/controller/enginefault/setup.go` | flags; picks the engine and workload | controller (#11) |
+| `internal/controller/enginefault/setup.go` | flags; registers the controller and its watches | controller (#11) |
 | `cmd/main.go` | registers engines and workloads, starts the manager | controller (#11) |
 | `internal/workload/<name>/` | one workload implementation | its own PR and page |
-| `internal/journal/configmap/journal.go` | ConfigMap `Journal`, owned by the workload object | controller (#11) |
 | `internal/telemetry/recorder.go` | `Recorder`: log lines (#11); metrics, Events, incident history later | controller (#11), telemetry |
 | `internal/engine/<name>/` | one engine implementation: its `Driver` and `Policy` | its own PR and page |
 
 ## Open decisions
 
 1. **Disaggregated sets.** A prefill/decode set has several engine groups with different roles.
-   Proposal: one recovery unit per engine group, each with its own Group, journal and controller loop.
+   Proposal: one recovery unit per engine group, each with its own Group, `status.groups` entry and controller loop.
 2. **Pods with some members excluded.** With several members per Pod, losing one member does not let IRO
    reset the Pod (C8), so that capacity stays lost until `ResetAll`. Should the policy be allowed to remove
    the healthy rest of the Pod so the Pod can be reset?

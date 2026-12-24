@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"net/http"
+	"os"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -10,9 +11,11 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	irov1alpha1 "github.com/llm-d/llm-d-resiliency-operator/api/v1alpha1"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/controller/enginefault"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine/vllm"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/telemetry"
@@ -23,6 +26,7 @@ var scheme = runtime.NewScheme()
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(irov1alpha1.AddToScheme(scheme))
 }
 
 func main() {
@@ -34,6 +38,7 @@ func main() {
 	var enableLeaderElection bool
 	var leaderElectionID string
 	var probeAddr string
+	namespace := os.Getenv("POD_NAMESPACE")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -51,7 +56,7 @@ func main() {
 		klog.Fatal("--enable-engine-ft needs --leader-elect")
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	options := ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
 			BindAddress: metricsAddr,
@@ -59,16 +64,20 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       leaderElectionID,
-	})
+	}
+	if namespace != "" {
+		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}}
+	}
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
 	if err != nil {
 		klog.Fatalf("unable to start manager: %v", err)
 	}
 
 	log := ctrl.Log.WithName("engine-fault")
-	if engineFT.Config.DryRun {
+	if engineFT.DryRun {
 		log = log.WithValues("dryRun", true)
 	}
-	recorder := telemetry.New(log, 10*engineFT.Config.ApplyTimeout)
+	recorder := telemetry.New(log, 0)
 	if err := engineFT.Setup(mgr, recorder); err != nil {
 		klog.Fatalf("unable to set up engine FT: %v", err)
 	}

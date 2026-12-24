@@ -4,11 +4,9 @@
 package enginefault
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,25 +15,23 @@ import (
 	"time"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
-	"github.com/llm-d/llm-d-resiliency-operator/internal/journal"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
 
 type controller struct {
 	wl       workload.Workload
 	eng      engine.Engine
-	store    journal.Journal
+	store    Store
 	recorder Recorder
 	config   Config
 	now      func() time.Time
-	saved    []byte
-	version  string
+	saved    *Record
 	pending  []func()
-	// callErr collects workload errors that do not stop the step: the call is repeated next poll.
+	// callErr collects workload errors that do not stop the reconcile: the call is repeated next poll.
 	callErr error
 	// waited restarts the deadlines on the first poll after a wait for the workload, or after a load.
 	waited bool
-	// wouldDo is the action this step skipped in a dry run.
+	// wouldDo is the action this reconcile skipped in a dry run.
 	wouldDo string
 	// group and obs are this poll's view, used to sync active ports after the save.
 	group *workload.Group
@@ -52,7 +48,8 @@ type view struct {
 	read       int
 }
 
-func New(ctx context.Context, wl workload.Workload, eng engine.Engine, store journal.Journal,
+//nolint:gocritic // The config is read-only and fixed when the controller is built.
+func New(ctx context.Context, wl workload.Workload, eng engine.Engine, store Store,
 	recorder Recorder, config Config,
 ) (Controller, error) {
 	fsm, err := load(ctx, wl, eng, store, recorder, config, time.Now)
@@ -62,78 +59,63 @@ func New(ctx context.Context, wl workload.Workload, eng engine.Engine, store jou
 	return fsm, nil
 }
 
-func load(ctx context.Context, wl workload.Workload, eng engine.Engine, store journal.Journal,
+//nolint:gocritic // The config is read-only and fixed when the controller is built.
+func load(ctx context.Context, wl workload.Workload, eng engine.Engine, store Store,
 	recorder Recorder, config Config, now func() time.Time,
 ) (*controller, error) {
-	data, version, err := store.Load(ctx)
-	if err != nil {
+	record, err := store.Load(ctx)
+	if err != nil && !errors.Is(err, ErrNoRecord) {
 		return nil, err
 	}
-	var record Record
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &record); err != nil {
-			return nil, fmt.Errorf("invalid journal record: %w", err)
-		}
-	}
-	if !slices.Contains([]Phase{Starting, Serving, Recovering}, record.Phase) {
-		record = Record{Phase: Starting, Since: now().UTC(), Reason: "new group"}
-	}
-	saved, err := json.Marshal(&record)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) == 0 {
-		saved = nil
+	if record != nil && !slices.Contains([]Phase{Starting, Serving, Recovering}, record.Phase) {
+		record = nil
 	}
 	return &controller{
-		wl: wl, eng: eng, store: store, recorder: recorder, config: config, now: now, saved: saved, version: version,
+		wl: wl, eng: eng, store: store, recorder: recorder, config: config, now: now, saved: record,
 		waited: true,
 	}, nil
 }
 
-func (fsm *controller) Step(ctx context.Context) error {
+// Reconcile reconciles one replica from the workload's read of its Pods and the observation the observer reported.
+// A nil group means neither could be had, which is the manager's own blindness and never an action.
+func (fsm *controller) Reconcile(ctx context.Context, group *workload.Group, observation engine.Observation) error {
 	fsm.pending, fsm.callErr, fsm.wouldDo = nil, nil, ""
 	fsm.group, fsm.obs = nil, engine.Observation{}
 	next := fsm.record()
-	err := fsm.step(ctx, &next)
+	err := fsm.reconcile(ctx, next, group, observation)
 	if err == nil {
 		next.WouldDo = fsm.wouldDo
-		err = fsm.save(ctx, &next)
+		err = fsm.save(ctx, next)
 		if err == nil {
-			fsm.called(fsm.syncActivePorts(ctx, &next))
+			fsm.called(fsm.syncActivePorts(ctx, next))
 		}
 	}
 	err = errors.Join(err, fsm.callErr)
-	current := fsm.record()
-	fsm.recorder.Stepped(&current, err)
+	fsm.recorder.Reconciled(fsm.record(), err)
 	return err
 }
 
-func (fsm *controller) record() Record {
-	var record Record
-	if len(fsm.saved) == 0 {
-		return Record{Phase: Starting, Since: fsm.now().UTC(), Reason: "new group"}
+func (fsm *controller) record() *Record {
+	if fsm.saved == nil {
+		return &Record{Phase: Starting, Since: fsm.now().UTC(), Reason: "new group"}
 	}
-	if err := json.Unmarshal(fsm.saved, &record); err != nil {
-		panic(err)
-	}
-	return record
+	return fsm.saved.Clone()
 }
 
 func (fsm *controller) save(ctx context.Context, next *Record) error {
-	data, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(data, fsm.saved) {
-		version, err := fsm.store.Save(ctx, data, fsm.version)
+	if fsm.saved == nil || !sameRecord(next, fsm.saved) {
+		err := fsm.store.Save(ctx, next)
 		if err != nil {
 			fsm.pending = nil
 			fsm.recorder.SaveFailed(err)
-			return fmt.Errorf("save journal: %w", err)
+			return fmt.Errorf("save record: %w", err)
 		}
-		previous := fsm.record()
-		fsm.saved, fsm.version = data, version
+		// Before the first save the record is the starting one.
+		previous := &Record{Phase: Starting}
+		if fsm.saved != nil {
+			previous = fsm.saved
+		}
+		fsm.saved = next.Clone()
 		if previous.Phase != next.Phase {
 			fsm.recorder.PhaseChanged(previous.Phase, next.Phase, next.Reason)
 		}
@@ -201,36 +183,33 @@ func activePorts(obs engine.Observation, members map[engine.MemberID]MemberState
 	return ports
 }
 
-func (fsm *controller) step(ctx context.Context, next *Record) error {
+func (fsm *controller) reconcile(
+	ctx context.Context, next *Record, group *workload.Group, observation engine.Observation,
+) error {
 	now := fsm.now().UTC()
-	group, err := fsm.wl.Discover(ctx)
-	if err != nil {
-		return fsm.unseen(ctx, next, now, true, fmt.Errorf("discover: %w", err))
+	if group == nil {
+		return fsm.unseen(ctx, next, now, errors.New("the workload could not report the replica"))
 	}
-	if next.UnseenByDiscover {
-		resume(next, now)
-	}
-	next.RecreateStopped = group.RecreateStopped
-	if waiting, err := fsm.waitForWorkload(ctx, next, &group, now); waiting || err != nil {
+	if waiting, err := fsm.waitForWorkload(ctx, next, group, now); waiting || err != nil {
 		return err
 	}
-	if next.Phase != Starting && !sameGroup(next, &group) {
+	if next.Phase != Starting && !sameGroup(next, group) {
 		fsm.startOver(next, "new group", now)
 		return nil
 	}
 	if next.Phase == Starting {
-		return fsm.start(ctx, next, &group, now)
+		return fsm.start(next, group, observation, now)
 	}
 	if next.Pods == nil {
 		next.Pods = map[string]PodRecord{}
 	}
-	fsm.comparePods(ctx, next, &group)
-	current := fsm.connect(ctx, next, &group)
+	fsm.comparePods(ctx, next, group)
+	current := fsm.connect(next, group, observation)
 	if len(current.unknown) > 0 && current.read == 0 {
 		if since := next.UnseenSince; !since.IsZero() && fsm.config.UnseenTimeout > 0 && now.Sub(since) >= fsm.config.UnseenTimeout {
 			return fsm.resetAll(ctx, next, ResetUnseen, "no admitted member could be read since "+since.Format(time.RFC3339), now)
 		}
-		return fsm.unseen(ctx, next, now, false, errors.New("observe: no admitted member could be read"))
+		return fsm.unseen(ctx, next, now, errors.New("observe: no admitted member could be read"))
 	}
 	resume(next, now)
 	if reason := violation(next, current); reason != "" {
@@ -245,13 +224,11 @@ func (fsm *controller) step(ctx context.Context, next *Record) error {
 	return fsm.recover(ctx, next, current, now)
 }
 
-func (fsm *controller) unseen(ctx context.Context, next *Record, now time.Time, byDiscover bool, err error) error {
-	changed := next.UnseenSince.IsZero() || byDiscover && !next.UnseenByDiscover
+// unseen records that the manager could not see the group. Blindness is the manager's own, so it never becomes an
+// action: the deadlines shift back once the reads work again.
+func (fsm *controller) unseen(ctx context.Context, next *Record, now time.Time, err error) error {
 	if next.UnseenSince.IsZero() {
 		next.UnseenSince = now
-	}
-	next.UnseenByDiscover = next.UnseenByDiscover || byDiscover
-	if changed {
 		if saveErr := fsm.save(ctx, next); saveErr != nil {
 			return saveErr
 		}
@@ -273,7 +250,7 @@ func resume(next *Record, now time.Time) {
 	if !next.VerifyFailedSince.IsZero() {
 		next.VerifyFailedSince = next.VerifyFailedSince.Add(gap)
 	}
-	next.UnseenSince, next.UnseenByDiscover = time.Time{}, false
+	next.UnseenSince = time.Time{}
 }
 
 func (fsm *controller) waitForWorkload(ctx context.Context, next *Record, group *workload.Group, now time.Time) (bool, error) {
@@ -331,18 +308,20 @@ func (fsm *controller) startOver(next *Record, reason string, now time.Time) {
 		fsm.finishReconfig(next, &engine.Progress{State: engine.Running, Reason: reason}, now)
 	}
 	fsm.closeIncident(next, Recreated, now)
-	*next = Record{Phase: Starting, Since: now, Reason: reason, RecreateStopped: next.RecreateStopped}
+	*next = Record{Phase: Starting, Since: now, Reason: reason}
 }
 
-func (fsm *controller) start(ctx context.Context, next *Record, group *workload.Group, now time.Time) error {
-	next.UnseenSince, next.UnseenByDiscover = time.Time{}, false
+func (fsm *controller) start(
+	next *Record, group *workload.Group, observation engine.Observation, now time.Time,
+) error {
+	next.UnseenSince = time.Time{}
 	next.Pods = map[string]PodRecord{}
 	for index := range group.Pods {
 		if pod := &group.Pods[index]; pod.State != workload.PodTerminating {
-			next.Pods[pod.UID] = PodRecord{Name: pod.Name, Identity: pod.Identity, Node: pod.Node}
+			next.Pods[pod.UID] = PodRecord{Name: pod.Name, Identity: pod.Identity}
 		}
 	}
-	obs := fsm.eng.Observe(ctx, group.Pods)
+	obs := observation
 	fsm.group, fsm.obs = group, obs
 	for index := range group.Pods {
 		pod := &group.Pods[index]
@@ -367,6 +346,7 @@ func (fsm *controller) start(ctx context.Context, next *Record, group *workload.
 	if plan.Kind != engine.Healthy {
 		return nil
 	}
+	next.Plan, next.PlanSince = &plan, now
 	next.Members = map[engine.MemberID]MemberState{}
 	for _, id := range reported {
 		next.Members[id] = Admitted
@@ -388,7 +368,7 @@ func (fsm *controller) comparePods(ctx context.Context, next *Record, group *wor
 		case pod == nil && !tracks(next, saved.Identity):
 			delete(next.Pods, uid)
 		case pod != nil && pod.Identity != saved.Identity && !tracks(next, saved.Identity):
-			next.Pods[uid] = PodRecord{Name: pod.Name, Identity: pod.Identity, Node: pod.Node}
+			next.Pods[uid] = PodRecord{Name: pod.Name, Identity: pod.Identity}
 		}
 	}
 	if len(owed) > 0 {
@@ -397,13 +377,15 @@ func (fsm *controller) comparePods(ctx context.Context, next *Record, group *wor
 	for index := range group.Pods {
 		pod := &group.Pods[index]
 		if _, ok := next.Pods[pod.UID]; !ok && pod.State != workload.PodTerminating {
-			next.Pods[pod.UID] = PodRecord{Name: pod.Name, Identity: pod.Identity, Node: pod.Node}
+			next.Pods[pod.UID] = PodRecord{Name: pod.Name, Identity: pod.Identity}
 		}
 	}
 }
 
-func (fsm *controller) connect(ctx context.Context, next *Record, group *workload.Group) *view {
-	current := &view{group: group, obs: fsm.eng.Observe(ctx, group.Pods), members: map[engine.MemberID]*engine.Member{}}
+func (fsm *controller) connect(
+	next *Record, group *workload.Group, observation engine.Observation,
+) *view {
+	current := &view{group: group, obs: observation, members: map[engine.MemberID]*engine.Member{}}
 	fsm.group, fsm.obs = group, current.obs
 	if next.Members == nil {
 		next.Members = map[engine.MemberID]MemberState{}
@@ -521,6 +503,9 @@ func (fsm *controller) serve(ctx context.Context, next *Record, current *view, n
 	if len(current.unknown) > 0 && (plan.Kind == engine.Healthy || grow) {
 		plan, grow = engine.Plan{Kind: engine.Wait, Reason: "cannot read " + joined(current.unknown)}, false
 	}
+	if next.Plan == nil || !samePlan(next.Plan, &plan) {
+		next.Plan, next.PlanSince = &plan, now
+	}
 	switch {
 	case plan.Kind != engine.Healthy && !grow:
 		return fsm.enterRecovering(ctx, next, current, &plan, now)
@@ -567,10 +552,34 @@ func (fsm *controller) recover(ctx context.Context, next *Record, current *view,
 	// A dry run never sends the reconfig, so it stays in diagnosis; a real run would have left it already.
 	case now.Sub(next.Since) > fsm.config.DiagnosisTimeout && (!fsm.config.DryRun || plan.Kind != engine.Change):
 		return fsm.resetAll(ctx, next, ResetDiagnosisDeadline, plan.Reason, now)
-	case plan.Kind != engine.Change || now.Sub(next.Since) < 2*fsm.config.PollInterval:
+	case plan.Kind != engine.Change || !fsm.confirmed(next, &plan, now):
 		return nil
 	}
 	return fsm.send(ctx, next, current, &plan, now)
+}
+
+// confirmed records the plan as it stands, and reports whether it has held for the confirm window. The window
+// restarts whenever the plan changes, and a member ID carries the Pod's identity, so a fault that moves to another
+// Pod is never confirmed as one fault.
+func (fsm *controller) confirmed(next *Record, plan *engine.Plan, now time.Time) bool {
+	if next.Plan == nil || !samePlan(next.Plan, plan) {
+		next.Plan, next.PlanSince = plan, now
+		return false
+	}
+	return now.Sub(next.PlanSince) >= fsm.config.ConfirmWindow
+}
+
+func samePlan(left, right *engine.Plan) bool {
+	return left.Kind == right.Kind &&
+		slices.Equal(sorted(left.Participants), sorted(right.Participants)) &&
+		slices.Equal(sorted(left.Remove), sorted(right.Remove)) &&
+		slices.Equal(sorted(left.Add), sorted(right.Add))
+}
+
+func sorted(ids []engine.MemberID) []engine.MemberID {
+	ordered := slices.Clone(ids)
+	slices.Sort(ordered)
+	return ordered
 }
 
 func enter(next *Record, phase Phase, reason string, now time.Time) {
@@ -581,6 +590,9 @@ func enter(next *Record, phase Phase, reason string, now time.Time) {
 }
 
 func find(group *workload.Group, uid string) *workload.Pod {
+	if group == nil {
+		return nil
+	}
 	index := slices.IndexFunc(group.Pods, func(pod workload.Pod) bool { return pod.UID == uid })
 	if index < 0 {
 		return nil

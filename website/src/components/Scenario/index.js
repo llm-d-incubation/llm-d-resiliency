@@ -16,7 +16,7 @@ const TARGETS = {
   workload: 'Workload',
   driver: 'Engine driver',
   policy: 'Engine policy (pure)',
-  journal: 'Journal',
+  status: 'EngineGroupSet status',
   telemetry: 'Telemetry',
 };
 
@@ -229,10 +229,10 @@ export default function Scenario({data}) {
 
       {step.decision && <div className={styles.internal}><span className={`${styles.target} ${styles.t_controller}`}>Controller decision</span><span>{step.decision}</span></div>}
 
-      {step.journal && (
-        <div className={styles.journal}>
-          <span className={`${styles.target} ${styles.t_journal}`}>Saved journal</span>
-          <code>{step.journal}</code>
+      {step.status && (
+        <div className={styles.status}>
+          <span className={`${styles.target} ${styles.t_status}`}>Saved status</span>
+          <code>{step.status}</code>
         </div>
       )}
 

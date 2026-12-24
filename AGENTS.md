@@ -26,7 +26,7 @@ on GitHub, and posts anywhere else under the user's name. Draft them as text for
 | `internal/controller/enginefault/` | the controller: one loop per engine group. Engine- and workload-neutral. |
 | `internal/engine/` | the engine contract (`Driver`, `Policy`); `internal/engine/<name>/` implements one engine |
 | `internal/workload/` | the workload contract; `internal/workload/<name>/` implements one workload type |
-| `internal/journal/` | the journal contract; implementations under it |
+| `api/v1alpha1/` | the `EngineGroupSet` API; its status is the controller's record |
 | `docs/` | design docs and the docs site content; `website/` is the Docusaurus site |
 
 ## How IRO is built
@@ -34,10 +34,10 @@ on GitHub, and posts anywhere else under the user's name. Draft them as text for
 - **The controller knows no engine and no workload.** Never import an engine or workload implementation from
   `internal/controller/`, and never put engine names, ranks, ports or status strings there. What is specific to
   one engine lives in its engine package; what is specific to one workload type lives in its workload package.
-- **The contracts are the interfaces.** `internal/engine`, `internal/workload`, `internal/journal` and the
+- **The contracts are the interfaces.** `internal/engine`, `internal/workload`, `api/v1alpha1` and the
   controller's objects define them; `docs/components/` explains them. A change to a contract changes both.
-- **Safety rules are not optional.** A member is removed only when it is proven gone (Terminal). The journal is
-  saved before every action. One reconfig is in flight at a time. IRO never acts on a group it cannot see. The
+- **Safety rules are not optional.** A member is removed only when it is proven gone (Terminal). The record in
+  the `EngineGroupSet` status is saved before every action. One reconfig is in flight at a time. IRO never acts on a group it cannot see. The
   full list is in `docs/components/controller.md` (safety checks and guarantees).
 - **The policy is pure.** No I/O, no clock, no globals: the same observation gives the same plan on any leader.
 - **Workload calls name Pods by UID and can be repeated.** A late call must never touch a new Pod.
@@ -79,7 +79,7 @@ these, following the llm-d router's list:
 
 | Pattern | Example | Fix |
 |---|---|---|
-| X, not Y | "the journal is not a log, it is state" | say what it is, once |
+| X, not Y | "the plan is not a promise, it is an answer" | say what it is, once |
 | Aphorism or closing line | a paragraph that ends on a quotable line | end on information |
 | Triads for rhythm | "no locks, no races, no drift" | one clause |
 | Counters | "three things follow" | just say them |

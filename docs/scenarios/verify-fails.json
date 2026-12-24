@@ -27,7 +27,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp1, dp2])",
@@ -36,9 +36,9 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200; usage.completion_tokens: dp1=5, dp0=8, dp2=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification failed; record the first failure time and retry on later polls"}
+            {"to": "status", "call": "Save(record)", "in": "verification failed; record the first failure time and retry on later polls"}
           ],
-          "journal": "serving; verifying dp0 dp1 dp2"
+          "status": "serving; verifying dp0 dp1 dp2"
         },
         {
           "title": "The next verification still fails",
@@ -65,11 +65,11 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200; usage.completion_tokens: dp1=5, dp0=8, dp2=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification failed; record the first failure time and retry on later polls"}
+            {"to": "status", "call": "Save(record)", "in": "verification failed; record the first failure time and retry on later polls"}
           ]
         },
         {
-          "title": "Still failing after --ft-verify-timeout",
+          "title": "Still failing after verifyTimeout",
           "phase": "starting",
           "pods": {"pod-0": {"dp0": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-1": {"dp1": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-2": {"dp2": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-3": {"dp3": {"state": "dead", "membership": "untracked", "status": "healthy", "health": 503}}},
           "calls": [
@@ -93,11 +93,11 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200; usage.completion_tokens: dp1=5, dp0=8, dp2=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "phase starting; saved Pods marked Removing; membership cleared"},
+            {"to": "status", "call": "Save(record)", "in": "phase starting; saved Pods marked Removing; membership cleared"},
             {"to": "workload", "call": "ResetAll(pods)", "in": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d1); reason: verify_failed", "out": "reset requested for the saved UIDs; the workload recreates the group asynchronously"}
           ],
           "note": "2m by default. In expert parallel every member takes part in every step, so no smaller action is safe.",
-          "journal": "starting; membership cleared; saved Pods marked Removing",
+          "status": "starting; membership cleared; saved Pods marked Removing",
           "decision": "IRO saves the reset intent, then asks the workload to recreate the saved Pod UIDs."
         },
         {

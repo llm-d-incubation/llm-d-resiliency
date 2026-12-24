@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iro-ft-policies
+  namespace: default
+data:
+  default: |
+    pollInterval: 1s
+    confirmWindow: 2s
+    diagnosisTimeout: 75s
+    applyTimeout: 90s
+    verifyTimeout: 2m
+    unseenTimeout: 10m
+    flapWindow: 2m
+    reconcileAfter: 10s
+    capacityRestore: reset-pod
+    maxAttempts: "3"

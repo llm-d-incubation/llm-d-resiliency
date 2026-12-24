@@ -34,14 +34,14 @@ A fault always comes first: capacity work waits until the group serves again.
 | Failure | IRO sees | Ends with |
 |---|---|---|
 | [A Pod is lost](pod-lost.md) | `Discover` no longer lists the Pod; its members are added as terminal, `pod lost` | full again if the engine can grow; otherwise fewer members or a new group |
-| [The failed Pod cannot come back](capacity-not-restored.md) | `Reset` is unsupported, or the new member cannot join | serving below full until the next group, or a reset with `--ft-capacity-restore=reset-all` |
+| [The failed Pod cannot come back](capacity-not-restored.md) | `Reset` is unsupported, or the new member cannot join | serving below full until the next group, or a reset with `capacityRestore` set to `reset-all` |
 
 ### Recovery itself
 
 | Failure | IRO sees | Ends with |
 |---|---|---|
 | [A reconfig fails](reconfig-fails.md) | `Progress` says `Failed` with scope `Group` | a new group |
-| [A reconfig never finishes](reconfig-hangs.md) | `Progress` says `Running` past `--ft-apply-timeout` | a new group |
+| [A reconfig never finishes](reconfig-hangs.md) | `Progress` says `Running` past `applyTimeout` | a new group |
 | [The group cannot generate after a recovery](verify-fails.md) | `Verify` keeps failing after a reconfig | a new group |
 | [The engine cannot recover in place](unrecoverable.md) | the policy says `Unrecoverable` | a new group |
 
@@ -49,9 +49,8 @@ A fault always comes first: capacity work waits until the group serves again.
 
 | Failure | IRO sees | Ends with |
 |---|---|---|
-| [The IRO leader dies mid-reconfig](leader-dies.md) | a reconfig in the journal, with or without saved acceptances | the recovery finishes, never sent twice |
+| [The IRO leader dies mid-reconfig](leader-dies.md) | a reconfig in the status, with or without saved acceptances | the recovery finishes, never sent twice |
 | [IRO cannot see the group](iro-blind.md) | `Observe` reads no admitted member | nothing, if reads come back in time; otherwise a new group |
-| [The journal is lost](journal-lost.md) | an empty journal | the same group, never reset |
 
 The workload can also give up recreating the group (`RecreateStopped`). IRO then waits and acts on
 nothing until the workload recreates the group; see [resetting the group](../components/controller.md#resetting-the-group).
@@ -85,8 +84,8 @@ lists the Pods once, then the steps; each step names only what changed.
 | `phase` | `starting`, `serving`, `recovering` |
 | member state | `serving`, `paused`, `dead`, `excluded`, `starting`, `joining`, `unknown` |
 | Pod change | member states, a new `uid`, or `"gone": true` |
-| `calls[].to` | `workload`, `driver`, `policy`, `journal`, `telemetry` |
-| optional | `page` (where the title links), `note`, `journal` and `internal` (engine state) on a step, `in` and `out` on a call |
+| `calls[].to` | `workload`, `driver`, `policy`, `status`, `telemetry` |
+| optional | `page` (where the title links), `note`, `status` and `internal` (engine state) on a step, `in` and `out` on a call |
 | `engines` | wraps `pods` and `steps` per engine; the stepper shows one tab per engine |
 | `requests` | on a driver call: HTTP requests made inside it, collapsed by default and toggled by clicking the call heading; a grouped row sends one request to each listed target |
 | detailed member | object with `state`, `membership`, `status`, `health`, and optional `ft_state` and `last_ft_request_id`; a step replaces the whole object for that member |
@@ -98,7 +97,7 @@ For detailed members, `state` describes IRO's observation: `serving` means Servi
 observed. `status` and `health` show the engine response fields behind that observation; omitted fields mean
 no response was read. HTTP examples show relevant response fields, and IDs and times are illustrative.
 Policy calls consume the observation and make no HTTP requests. Pod UIDs used by workload calls are distinct
-from the engine member identities saved in the journal.
+from the engine member identities saved in the status record.
 
 Run `cd website && npm test` for frame and request checks. `make test` also checks these examples against the
 engine driver and policy.

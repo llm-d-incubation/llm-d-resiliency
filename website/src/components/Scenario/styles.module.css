@@ -338,7 +338,7 @@
 .t_policy {
   background: var(--green);
 }
-.t_journal {
+.t_status {
   background: var(--purple);
 }
 .t_engine {
@@ -368,7 +368,7 @@
   color: var(--green);
 }
 
-.journal {
+.status {
   margin-top: 0.7rem;
   display: flex;
   gap: 0.5rem;

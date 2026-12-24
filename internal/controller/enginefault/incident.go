@@ -19,13 +19,15 @@ func (fsm *controller) openIncident(next *Record, cause string, current *view, n
 			inc.Affected = current.pick(func(member *engine.Member) bool { return member == nil || !member.Serving })
 		}
 	}
-	affect(next, inc, inc.Affected)
+	affect(next, inc, inc.Affected, groupOf(current))
 	next.Incident = inc
 	opened := *inc
 	fsm.later(func() { fsm.recorder.IncidentOpened(&opened) })
 }
 
-func affect(next *Record, inc *Incident, ids []engine.MemberID) {
+// affect adds the Pods of these members to the incident. The node comes from the workload's own read, which is
+// the only place the record does not keep it.
+func affect(next *Record, inc *Incident, ids []engine.MemberID, group *workload.Group) {
 	for _, id := range ids {
 		if !slices.Contains(inc.Affected, id) {
 			inc.Affected = append(inc.Affected, id)
@@ -35,10 +37,17 @@ func affect(next *Record, inc *Incident, ids []engine.MemberID) {
 			continue
 		}
 		inc.Pods = append(inc.Pods, podRef(uid, &saved))
-		if saved.Node != "" && !slices.Contains(inc.Nodes, saved.Node) {
-			inc.Nodes = append(inc.Nodes, saved.Node)
+		if pod := find(group, uid); pod != nil && pod.Node != "" && !slices.Contains(inc.Nodes, pod.Node) {
+			inc.Nodes = append(inc.Nodes, pod.Node)
 		}
 	}
+}
+
+func groupOf(current *view) *workload.Group {
+	if current == nil {
+		return nil
+	}
+	return current.group
 }
 
 func (fsm *controller) closeIncident(next *Record, result Outcome, now time.Time) {

@@ -21,11 +21,11 @@ import (
 // Reset, ResetAll and Release are left nil, so a call that slips past dry run panics.
 type twoPodGroup struct{ workload.Workload }
 
-func (twoPodGroup) Discover(context.Context) (workload.Group, error) {
-	return workload.Group{Pods: []workload.Pod{
+func (twoPodGroup) Discover(context.Context) (workload.Discovery, error) {
+	return workload.Discovery{Target: workload.Target{Name: "two", UID: "t1"}, Groups: []workload.Group{{Pods: []workload.Pod{
 		{Name: "p0", UID: "u0", Identity: "p0", State: workload.PodReady},
 		{Name: "p1", UID: "u1", Identity: "p1", State: workload.PodReady},
-	}}, nil
+	}}}}, nil
 }
 
 // deadEngine reports m<i> dead when dead[i] is set. Apply, Probe and Verify are left nil.
@@ -64,14 +64,15 @@ func (eng *deadEngine) Plan(obs engine.Observation, admitted, _ []engine.MemberI
 	return engine.Plan{Kind: engine.Change, Participants: alive, Remove: dead, Reason: "remove dead"}
 }
 
-type memoryStore struct{ data []byte }
+type memoryStore struct{ record *enginefault.Record }
 
-//nolint:gocritic // The contract returns the record, its version and an error.
-func (store *memoryStore) Load(context.Context) ([]byte, string, error) { return store.data, "", nil }
+func (store *memoryStore) Load(context.Context) (*enginefault.Record, error) {
+	return store.record, nil
+}
 
-func (store *memoryStore) Save(_ context.Context, data []byte, _ string) (string, error) {
-	store.data = data
-	return "", nil
+func (store *memoryStore) Save(_ context.Context, record *enginefault.Record) error {
+	store.record = record.Clone()
+	return nil
 }
 
 func TestDryRunLogsOnlyChanges(t *testing.T) {
@@ -86,6 +87,7 @@ func TestDryRunLogsOnlyChanges(t *testing.T) {
 	config := enginefault.Defaults()
 	// The diagnosis deadline passes on every poll: a skipped reconfig must not turn into a reset.
 	config.DryRun, config.PollInterval, config.DiagnosisTimeout = true, 0, time.Nanosecond
+	config.ConfirmWindow = time.Nanosecond
 	fsm, err := enginefault.New(t.Context(), twoPodGroup{}, eng, &memoryStore{}, telemetry.New(log, 0), config)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +102,12 @@ func TestDryRunLogsOnlyChanges(t *testing.T) {
 		{false, false}, // nothing to do any more
 	} {
 		eng.dead = dead
-		if err := fsm.Step(t.Context()); err != nil {
+		discovery, err := twoPodGroup{}.Discover(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		group := &discovery.Groups[0]
+		if err := fsm.Reconcile(t.Context(), group, eng.Observe(t.Context(), group.Pods)); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -28,7 +28,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp3@identity-d1"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {"to": "driver", "call": "Probe(observation)", "out": "no serving rank; no HTTP requests"}
           ]
         },
@@ -49,7 +49,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp3"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig iro-ft-1: remove dp3@identity-d1"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig iro-ft-1: remove dp3@identity-d1"},
             {
               "to": "driver",
               "call": "Apply(observation, reconfig)",
@@ -58,16 +58,16 @@
                 {"call": "POST /v1/fault_tolerance/apply", "in": "to dp0, dp1, dp2; {\"instruction\":\"scale_down\",\"request_id\":\"iro-ft-1\",\"params\":{\"removed_dp_ranks\":[3]}}", "out": "202 from each participant; instruction queued"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
+            {"to": "status", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
           ],
-          "journal": "recovering; reconfig iro-ft-1 accepted by dp0 dp1 dp2"
+          "status": "recovering; reconfig iro-ft-1 accepted by dp0 dp1 dp2"
         },
         {
           "title": "A new leader takes over",
           "note": "The new leader loads the saved reconfig and observes its participants. vLLM Progress never returns NotStarted, so IRO does not resend, even if acceptances were not saved.",
           "phase": "recovering",
           "calls": [
-            {"to": "journal", "call": "Load()", "out": "recovering, reconfig iro-ft-1, accepted by dp0 dp1 dp2"},
+            {"to": "status", "call": "Load()", "out": "recovering, reconfig iro-ft-1, accepted by dp0 dp1 dp2"},
             {"to": "workload", "call": "Discover()", "out": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d1)"},
             {
               "to": "driver",
@@ -101,7 +101,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp1, dp2])",
@@ -110,9 +110,9 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200 from each member; usage.completion_tokens=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification cleared; incident closed"}
+            {"to": "status", "call": "Save(record)", "in": "verification cleared; incident closed"}
           ],
-          "journal": "serving; admitted dp0 dp1 dp2; excluded dp3@identity-d1"
+          "status": "serving; admitted dp0 dp1 dp2; excluded dp3@identity-d1"
         }
       ]
     }

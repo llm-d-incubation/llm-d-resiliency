@@ -1,38 +1,39 @@
 # LWS workload
 
-How LeaderWorkerSet implements the [workload](index.md) and [journal](../journal.md)
-contracts. Code: `internal/workload/lws` and `internal/journal/configmap`.
+How LeaderWorkerSet implements the [workload](index.md) contract. Code: `internal/workload/lws`.
 
 ## Workload
 
 | Contract | LWS |
 |---|---|
-| Group | one LWS with `replicas: 1`, Pods with label `group-index=0` |
+| Group | the LWS the set's selector matches, with one `Group` per replica. Pods carry `leaderworkerset.sigs.k8s.io/name: <lws>`, `group-index: <n>` and `worker-index: <i>`; a Pod is `<lws>-<n>` for worker 0 and `<lws>-<n>-<i>` otherwise |
 | Required spec | `size >= 1`, `groupIdentity: Ordinal` or unset, `restartPolicy` unset, `RecreateGroupOnPodRestart` or `None` |
-| `Pod.Index` | label `leaderworkerset.sigs.k8s.io/worker-index`. Names are `<lws>-0` and `<lws>-0-<i>`. |
+| `Pod.Index` | label `leaderworkerset.sigs.k8s.io/worker-index`. |
 | `Pod.Identity` | a hash of the Pod UID and, per engine container, its ID and restart count. Engine containers are `--lws-engine-containers`, by default every container in `spec.containers`. Init containers, native sidecars included, count only when named. Changing the flag changes every identity, which IRO reads as a new group. |
 | `Pod.Node` | `spec.nodeName` |
 | `Pod.State` | `Terminating` when the Pod is being deleted. `Ready` when every container runs and the Pod has an IP. Otherwise `Starting`. |
 | `Pod.ActivePorts`, `Pod.ActivePortsSet` | the parsed `llm-d.ai/active-ports` value. An empty value is an empty list with `ActivePortsSet` true; an absent or invalid value leaves `ActivePortsSet` false. |
 | `Recreating` | the leader Pod is missing or terminating, carries `leaderworkerset.sigs.k8s.io/group-recreate-pending`, or is newer than a worker (LWS replaced it while old workers remain). Under `RecreateGroupOnPodRestart`, also any Pod terminating or with a restarted or exited container. |
 | `RecreateStopped` | the leader Pod carries `leaderworkerset.sigs.k8s.io/group-restart-budget-exhausted` |
-| `Discover` fails | the LWS cannot be read, its spec is not supported, or a Pod's name does not match its worker index |
-| `Reset` | under `RecreateGroupOnPodRestart`: `ErrUnsupported`, because deleting any Pod recreates the whole group. Under `None`: delete each named worker with a UID precondition, and LWS recreates each one alone. A list that names the leader: `ErrUnsupported` before anything is deleted, because deleting it takes its workers with it. |
-| `ResetAll` | delete the leader with a UID precondition and foreground propagation, so the old leader stays `Terminating` until its workers are gone. `NotFound` or `Conflict` count as done. |
+| `Discover` fails | `ErrNoTarget` or `ErrAmbiguousTarget` when the selector matches none or several LWS objects, the LWS is being deleted or cannot be read, its spec is not supported, or a Pod's labels and name do not match its group and worker index |
+| `Reset` | under `RecreateGroupOnPodRestart`: `ErrUnsupported`, because deleting any Pod recreates the whole group. Under `None`: delete each named worker with a UID precondition, and LWS recreates each one alone. A list that names a replica's leader: `ErrUnsupported` before anything is deleted, because deleting it takes its workers with it. |
+| `ResetAll` | delete the named replica's leader with a UID precondition and foreground propagation, so the old leader stays `Terminating` until its workers are gone. `NotFound` or `Conflict` count as done. |
 | `Release` | `ErrUnsupported`: LWS cannot remove a chosen Pod from a running group |
 | `SetActivePorts` | read the Pod, check its UID, and patch `llm-d.ai/active-ports` with the sorted, comma-separated ports. An absent or replaced Pod, an unchanged value, or a Kubernetes conflict counts as done. |
-| Flags | `--lws-namespace` (default `default`), `--lws-name`, `--lws-engine-containers` (each Pod must have at least one of them, or `Discover` fails; leader and workers may name theirs differently) |
+| Flags | `--lws-engine-containers` (each Pod must have at least one of them, or `Discover` fails; leader and workers may name theirs differently). The namespace and the target come from the set's namespace and `spec.selector`. |
 
-## Journal
+## Selector and watches
 
-| Contract | ConfigMap |
+The set finds its LeaderWorkerSet by `spec.selector`. The deployment puts the same labels on the LWS and on its
+Pod template, for example `llm-d.ai/deployment` and `llm-d.ai/role`.
+
+| Source | What matters |
 |---|---|
-| Storage | ConfigMap `<lws-name>-ft-state`, key `state.json` |
-| Version | `<resourceVersion>/<digest of state.json>` |
-| Compare-and-swap | read the ConfigMap, and update it only if its `resourceVersion` or its `state.json` matches the version. Anything else, including a Kubernetes conflict, is `ErrConflict`. |
-| Metadata-only change | `state.json` is unchanged, so the update goes ahead on the new `resourceVersion` |
-| Deleted | `ErrConflict`. The empty version creates the ConfigMap, and `AlreadyExists` is `ErrConflict`. |
-| Lifetime | owner reference to the LWS |
+| `leaderworkerset.x-k8s.io/v1` `LeaderWorkerSet` | every change |
+| `Pod` with label `leaderworkerset.sigs.k8s.io/name` | create, delete, and an update that changes the phase, readiness, restart counts or labels |
+
+The controller matches each object's labels against each set's selector, so a set sees only its own target and
+Pods.
 
 ## Active ports
 
@@ -45,8 +46,7 @@ concurrent change, and a Pod whose UID no longer matches the call is left alone.
 
 ## RBAC
 
-`leaderworkersets` get; `pods` get, list, patch and delete; `configmaps` get, create and update; `leases` for
-`--leader-elect`; `events` create and patch. See `deploy/kubernetes/rbac.yaml`.
+`enginegroupsets` get, list and watch; `enginegroupsets/status` get, update and patch; `leaderworkersets` get, list and watch; `pods` get, list, watch, patch and delete; `configmaps` get, list and watch; `leases` for `--leader-elect`; `events` create and patch. See `deploy/kubernetes/rbac.yaml`.
 
 ## Open decisions
 

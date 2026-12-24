@@ -57,9 +57,16 @@ fmt: ## Format Go and Python code
 		ruff format .; \
 	fi
 
+CONTROLLER_GEN_VERSION ?= v0.16.5
+CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+
 .PHONY: generate
-generate: ## Run go generate
-	go generate ./...
+generate: ## Generate the deep copy methods
+	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt paths="./api/v1alpha1/..."
+
+.PHONY: manifests
+manifests: ## Generate the CRD manifest
+	$(CONTROLLER_GEN) crd paths="./api/v1alpha1/..." output:crd:artifacts:config=deploy/kubernetes
 
 .PHONY: vet
 vet: ## Run go vet

@@ -221,7 +221,7 @@ def architecture():
     s.rect(30, 92, 790, 620, C["blue"], "#fbfcff", r=10)
     s.text(48, 118, "IRO manager  (leader-elected)", 14, color=C["blue"], bold=True)
     s.box(60, 330, 210, 100, "Controller", ["one step per poll", "phases, deadlines, checks"], tone="blue")
-    s.box(540, 140, 260, 66, "Journal", ["versioned record, Load / Save"], tone="grey")
+    s.box(540, 140, 260, 66, "EngineGroupSet status", ["record, read and saved"], tone="grey")
     s.box(540, 260, 260, 78, "Workload", ["one group of Pods", "Pod identity, Reset, Release"], tone="grey")
     s.rect(540, 380, 260, 170, C["green"], C["green_bg"])
     s.text(554, 404, "Engine", 14, bold=True)
@@ -229,7 +229,7 @@ def architecture():
     s.box(554, 442, 112, 90, "Policy", ["pure: plans,", "no I/O"], tone="green", fill="#ffffff")
     s.box(676, 442, 112, 90, "Driver", ["reads, applies", "over HTTP"], tone="green", fill="#ffffff")
     s.box(540, 620, 260, 60, "Telemetry", ["metrics, Events, logs"], tone="grey")
-    s.arrow([(165, 330), (165, 173), (540, 173)], C["blue"], "Load, Save", (350, 165))
+    s.arrow([(165, 330), (165, 173), (540, 173)], C["blue"], "read, save", (350, 165))
     s.arrow(
         [(270, 360), (470, 360), (470, 299), (540, 299)],
         C["blue"],
@@ -280,7 +280,7 @@ def step():
             ("w", "Workload", "grey"),
             ("d", "Engine driver", "green"),
             ("p", "Engine policy", "green"),
-            ("j", "Journal", "grey"),
+            ("s", "Status", "grey"),
         ],
         [
             (
@@ -309,10 +309,10 @@ def step():
             (
                 "3  act, only for a Change that passes the checks",
                 [
-                    ("msg", "c", "j", "Save(reconfig)", False),
+                    ("msg", "c", "s", "Save(reconfig)", False),
                     ("msg", "c", "d", "Apply(observation, reconfig)", False),
                     ("msg", "d", "c", "acceptances", True),
-                    ("msg", "c", "j", "Save(acceptances)", False),
+                    ("msg", "c", "s", "Save(acceptances)", False),
                 ],
             ),
             (
@@ -328,7 +328,7 @@ def step():
                 ],
             ),
         ],
-        subtitle="repeated every poll · the journal is saved before anything reaches the engine",
+        subtitle="repeated every poll · the status is saved before anything reaches the engine",
         legend=[
             ("line", "blue", "controller call"),
             ("dash", "green", "engine reply"),
@@ -572,7 +572,7 @@ def adopt():
         size=13.5,
     )
     s.box(740, 210, 260, 72, "Same group", ["compare Pod by Pod"], tone="green", center=True)
-    s.box(740, 330, 260, 72, "New group", ["clear the journal, go to starting"], tone="red", center=True)
+    s.box(740, 330, 260, 72, "New group", ["drop the status entry, go to starting"], tone="red", center=True)
     s.arrow([(280, 128), (360, 128)], C["blue"])
     s.arrow([(660, 128), (740, 128)], C["grey"], "yes", (700, 120))
     s.arrow([(510, 164), (510, 250)], C["blue"], "no", (520, 212), anchor="start")
@@ -582,9 +582,7 @@ def adopt():
 
 
 def capacity():
-    s = Svg(
-        1100, 500, "Restoring capacity", "a Pod holds only excluded members · --ft-capacity-restore picks what happens"
-    )
+    s = Svg(1100, 500, "Restoring capacity", "a Pod holds only excluded members · capacityRestore picks what happens")
     s.box(390, 92, 320, 56, "Pod with only excluded members", [], tone="red", center=True)
     cols = [
         ("reset-pod  (default)", 60, "Reset the Pod", "tried once", "green"),

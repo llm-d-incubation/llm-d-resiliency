@@ -4,7 +4,7 @@ One member's process exits. IRO removes it in place so the survivors can resume 
 
 Getting back to full needs an engine that can [grow](../components/engines/index.md#growing-back). With one that
 cannot, the group keeps serving with fewer members until the next group, or IRO resets the group with
-`--ft-capacity-restore=reset-all`.
+`capacityRestore` set to `reset-all`.
 
 - **IRO sees:** the engine reports the member terminal; the others pause
 - **IRO does:** removes it in one reconfig, verifies the survivors, then restores capacity according to the
@@ -37,7 +37,7 @@ group serves again.
 Capacity never comes from new Pods elsewhere: it comes back by resetting, with one try. If resetting the
 Pod fails in any way (the workload answers `ErrUnsupported`, the engine cannot admit members, or the new Pod
 fails to join), the group keeps serving with fewer members until the next group. With
-`--ft-capacity-restore=reset-all`, IRO resets the whole group instead to restore full capacity. With
+`capacityRestore` set to `reset-all`, IRO resets the whole group instead to restore full capacity. With
 `release`, it frees the failed Pod's GPUs and serves below full.
 
 ## Poll by poll

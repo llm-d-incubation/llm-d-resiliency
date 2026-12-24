@@ -2,7 +2,7 @@
 
 A reconfig keeps running.
 
-- **IRO sees:** `Progress` says `Running` past `--ft-apply-timeout`
+- **IRO sees:** `Progress` says `Running` past `applyTimeout`
 - **IRO does:** resets the whole group
 - **Ends with:** a new group
 - **Rules:** [reconfigs](../components/controller.md#repairing-a-fault)

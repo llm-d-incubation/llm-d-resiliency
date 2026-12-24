@@ -9,8 +9,7 @@ does it restart the whole group.
 ![IRO manager, its plugins and what they talk to](figures/architecture.svg)
 
 The controller knows no engine and no workload type. It talks to them through two plugins: the
-[workload](components/workloads/index.md) and the [engine](components/engines/index.md). Its state lives in a versioned [journal](components/journal.md), so a new leader picks up a
-recovery where the old one stopped.
+[workload](components/workloads/index.md) and the [engine](components/engines/index.md). Its state lives in the `EngineGroupSet` status, one entry per replica, so a new leader picks up a recovery where the old one stopped.
 
 ## A fault, end to end
 
@@ -33,7 +32,6 @@ removes the dead member brings it back. A `ResetAll` is the only way back to `st
 | Workload | reports the group's Pods, resets or releases them, writes the active ports | [workload](components/workloads/index.md) |
 | Engine | reports members and their state, plans and sends reconfigs | [engine](components/engines/index.md) |
 | Routing | keeps removed ranks out of traffic; the EPP reads native health and active ports | [routing.md](components/routing.md) |
-| Journal | durable controller state, one writer at a time | [journal.md](components/journal.md) |
 | Telemetry | logs, metrics, Events, incident records | [telemetry.md](components/telemetry.md) |
 
 The boundaries between them, and why they are drawn there, are in [Components and contracts](components/index.md).

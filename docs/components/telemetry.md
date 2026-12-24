@@ -11,8 +11,8 @@ Telemetry turns what the controller does into things people can see:
 - **readiness**: whether the leader's loop is still making progress.
 
 It is read by people, Prometheus and `kubectl`, never by IRO, and it never blocks or fails recovery. It is not
-the [journal](journal.md): the journal is the controller's current state and must be saved before IRO acts;
-telemetry is history and best-effort. It covers issues
+the controller's record: the record is the replica's entry in the `EngineGroupSet` status, and it must be saved
+before IRO acts; telemetry is history and best-effort. It covers issues
 [#25](https://github.com/llm-d-incubation/llm-d-resiliency-operator/issues/25) (Events and metrics) and
 [#30](https://github.com/llm-d-incubation/llm-d-resiliency-operator/issues/30) (incident records).
 
@@ -20,12 +20,12 @@ telemetry is history and best-effort. It covers issues
 
 | With | Calls | When | Emits |
 |---|---|---|---|
-| Controller → recorder | `Stepped` | at the end of every poll | gauges, the time for readiness, the step's error |
+| Controller → recorder | `Reconciled` | at the end of every reconcile | gauges, the time for readiness, the reconcile's error |
 | | `PhaseChanged` | on a phase change | log, `PhaseChanged` Event, transition counter |
 | | `IncidentOpened`, `IncidentClosed` | when a fault starts and ends | logs, Events, incident counters and durations, history |
 | | `ReconfigStarted`, `ReconfigFinished` | when a reconfig is sent and ends | logs, Events, reconfig counter |
 | | `PodResetRequested`, `ResetAllRequested`, `ReleaseRequested` | when IRO asks the workload for Pods | logs, Events, reset counters |
-| | `SaveFailed` | when a journal save fails | log, save-failure counter |
+| | `SaveFailed` | when a status save fails | log, save-failure counter |
 | Manager → recorder | `Ready` | every readiness check | whether the leader is still making progress |
 | Recorder → outside | logger, Prometheus registry, Kubernetes Events, a ConfigMap | asynchronously | |
 
@@ -66,7 +66,7 @@ What a person sees while [a member dies](../failures/member-dies.md), in order:
 ## Logs
 
 One structured line per event, from the controller-runtime logger, with `group`, `incident`, `reconfig` and
-`phase` keys. The step's error, if any, is logged at the end of every poll.
+`phase` keys. The reconcile's error, if any, is logged at the end of every reconcile.
 
 ## Metrics
 
@@ -85,11 +85,11 @@ values from fixed sets only. Names follow llm-d: `llm_d_iro_*`, like `llm_d_epp_
 | `llm_d_iro_resets_total` | counter | `reason` | resets IRO asked for, by [reason](controller.md#resetting-the-group). Recreations the workload did on its own are not counted here. |
 | `llm_d_iro_incidents_total` | counter | `outcome` | closed incidents by outcome |
 | `llm_d_iro_incident_duration_seconds` | histogram | `stage` | diagnose, apply, verify, total |
-| `llm_d_iro_journal_save_failures_total` | counter | | failed journal saves |
+| `llm_d_iro_status_save_failures_total` | counter | | failed status saves |
 | `llm_d_iro_last_verified_timestamp_seconds` | gauge | | when the last reconfig's members passed `Verify` |
 
 Alerts this allows: recovering for more than N minutes, below full for more than N minutes, the group unseen
-for more than N minutes, journal saves failing, no leader.
+for more than N minutes, status saves failing, no leader.
 
 ## Events
 
@@ -114,14 +114,14 @@ whole is not recorded; each Pod is then asked for, and recorded, alone.
 ## Incident history
 
 The last 20 closed incidents, newest first, in ConfigMap `<workload-name>-ft-incidents`, owned by the workload
-object. Written best-effort: a failed write is logged and dropped. It is separate from the journal, so the
-journal stays small and its saves stay on the critical path only.
+object. Written best-effort: a failed write is logged and dropped. It is separate from the status, so the
+record stays small and its saves stay on the critical path only.
 
 ## Readiness
 
 The manager's `readyz` check calls `Ready`. It passes when this process is not the leader, or when the leader
-completed a step recently. With a 1s poll and no completed step for 45s it fails with
-`no completed step for 45s`, so Kubernetes marks the Pod not ready and a stuck leader is visible.
+completed a reconcile recently. With a 1s poll and no completed reconcile for 45s it fails with
+`no completed reconcile for 45s`, so Kubernetes marks the Pod not ready and a stuck leader is visible.
 
 ## Guarantees
 
@@ -129,7 +129,7 @@ completed a step recently. With a 1s poll and no completed step for 45s it fails
 |---|---|
 | Never returns an error to the controller, except `Ready` | telemetry must not change what IRO does |
 | Never blocks: metrics are in memory; Events and history are written asynchronously | a slow API server must not delay a reconfig or a reset |
-| IRO never reads telemetry back | decisions come from the workload, the engine and the journal only |
+| IRO never reads telemetry back | decisions come from the workload, the engine and the status only |
 | No member IDs, Pod names or free text in metric labels | bounded cardinality. IDs and names go in Events and logs. |
 
 ## Not built yet
@@ -148,7 +148,7 @@ completed a step recently. With a 1s poll and no completed step for 45s it fails
 
 ```go
 type Recorder interface {
-    Stepped(record *Record, err error)
+    Reconciled(record *Record, err error)
     PhaseChanged(from, to Phase, reason string)
     IncidentOpened(incident *Incident)
     ReconfigStarted(reconfig *Reconfig, plan *Plan)
@@ -163,7 +163,8 @@ type Recorder interface {
 }
 ```
 
-The code is in `internal/controller/enginefault/recorder.go`, next to the controller whose state it reports.
+The interface is in `internal/controller/enginefault/recorder.go`, next to the controller whose state it reports;
+the logging implementation is in `internal/telemetry/recorder.go`.
 `Record` and `Phase` come from the [controller](controller.md#objects); `Reconfig`, `Plan`, `Progress` and
 `MemberID` from the [engine](engines/index.md#objects); `PodRef` from the [workload](workloads/index.md#objects).
 

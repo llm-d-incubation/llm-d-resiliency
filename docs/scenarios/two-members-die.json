@@ -45,7 +45,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp1@identity-b1 and dp3@identity-d1"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {"to": "driver", "call": "Probe(observation)", "out": "no serving rank; no HTTP requests"}
           ]
         },
@@ -67,7 +67,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp1, dp3"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig iro-ft-1: remove dp1, dp3"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig iro-ft-1: remove dp1, dp3"},
             {
               "to": "driver",
               "call": "Apply(observation, reconfig)",
@@ -77,7 +77,7 @@
                 {"call": "POST /v1/fault_tolerance/apply", "in": "to dp0, dp2; {\"instruction\":\"scale_down\",\"request_id\":\"iro-ft-1\",\"params\":{\"removed_dp_ranks\":[1,3]}}", "out": "202 from each participant; instruction queued"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
+            {"to": "status", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
           ]
         },
         {
@@ -97,7 +97,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp2])",
@@ -106,12 +106,12 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200 from each member; usage.completion_tokens=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification cleared; incident closed"}
+            {"to": "status", "call": "Save(record)", "in": "verification cleared; incident closed"}
           ]
         },
         {
           "title": "Capacity stays short",
-          "note": "The removed ranks keep their GPUs; the group serves with 2 until the next group. With --ft-capacity-restore=reset-all IRO resets the group instead.",
+          "note": "The removed ranks keep their GPUs; the group serves with 2 until the next group. With capacityRestore set to reset-all IRO resets the group instead.",
           "phase": "serving",
           "calls": [
             {"to": "workload", "call": "Discover()", "out": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d1)"},
@@ -127,9 +127,9 @@
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Healthy"},
             {"to": "driver", "call": "Capabilities()", "out": "Grow: no"},
-            {"to": "journal", "call": "Save(record)", "in": "membership updated: excluded members on kept Pods become rejected"}
+            {"to": "status", "call": "Save(record)", "in": "membership updated: excluded members on kept Pods become rejected"}
           ],
-          "journal": "serving; admitted dp0@identity-a1 dp2@identity-c1; rejected dp1@identity-b1 dp3@identity-d1",
+          "status": "serving; admitted dp0@identity-a1 dp2@identity-c1; rejected dp1@identity-b1 dp3@identity-d1",
           "decision": "With reset-pod and Grow=false, IRO keeps Pods containing only excluded members and records those members as rejected.",
           "pods": {"pod-1": {"dp1": {"state": "dead", "membership": "rejected", "status": "healthy", "health": 503}}, "pod-3": {"dp3": {"state": "dead", "membership": "rejected", "status": "healthy", "health": 503}}}
         }

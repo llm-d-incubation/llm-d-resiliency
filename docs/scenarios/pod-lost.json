@@ -44,7 +44,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp3@identity-d1"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {"to": "driver", "call": "Probe(observation)", "out": "no serving rank; no HTTP requests"}
           ],
           "decision": "The controller adds dp3@identity-d1 to the observation as Terminal because its saved Pod UID d1 is absent."
@@ -64,7 +64,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp3@identity-d1"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig iro-ft-1; participants and removed identities; phase recovering"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig iro-ft-1; participants and removed identities; phase recovering"},
             {
               "to": "driver",
               "call": "Apply(observation, reconfig)",
@@ -74,7 +74,7 @@
                 {"call": "POST /v1/fault_tolerance/apply", "in": "to dp0, dp1, dp2; {\"instruction\":\"scale_down\",\"request_id\":\"iro-ft-1\",\"params\":{\"removed_dp_ranks\":[3]}}", "out": "202 from each participant; instruction queued"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
+            {"to": "status", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
           ]
         },
         {
@@ -93,7 +93,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp1, dp2])",
@@ -102,7 +102,7 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200 from each member; usage.completion_tokens=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification cleared; incident closed"}
+            {"to": "status", "call": "Save(record)", "in": "verification cleared; incident closed"}
           ]
         },
         {
@@ -138,10 +138,10 @@
                 {"call": "GET /health", "in": "dp0 on pod-0 (UID a1), port 8000; dp1 on pod-1 (UID b1), port 8000; dp2 on pod-2 (UID c1), port 8000; dp3 on pod-3 (UID d2), port 8000", "out": "200"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "phase starting; all saved Pods marked Removing; membership cleared"},
+            {"to": "status", "call": "Save(record)", "in": "phase starting; all saved Pods marked Removing; membership cleared"},
             {"to": "workload", "call": "ResetAll(pods)", "in": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d2); reason: exclusion_broken", "out": "reset requested for the saved UIDs; the workload recreates the group asynchronously"}
           ],
-          "journal": "starting; membership cleared; saved Pods marked Removing",
+          "status": "starting; membership cleared; saved Pods marked Removing",
           "pods": {"pod-0": {"dp0": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-1": {"dp1": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-2": {"dp2": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-3": {"dp3": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}},
           "decision": "dp3@identity-d2 serves before it is admitted, which the safety checks forbid (C5). The controller resets the group."
         },
@@ -162,7 +162,7 @@
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Healthy"}
           ],
-          "journal": "serving; all four new identities admitted"
+          "status": "serving; all four new identities admitted"
         }
       ]
     }
