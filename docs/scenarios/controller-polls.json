@@ -47,7 +47,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Wait: waiting for dp0, dp1, dp2 to detect it"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering"},
             {
               "to": "driver",
               "call": "Probe(observation)",
@@ -98,7 +98,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove dp3@identity-d1"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig iro-ft-7c1e"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig iro-ft-7c1e"},
             {
               "to": "driver",
               "call": "Apply(observation, reconfig)",
@@ -107,9 +107,9 @@
                 {"call": "POST /v1/fault_tolerance/apply", "in": "to dp0, dp1, dp2; {\"instruction\":\"scale_down\",\"request_id\":\"iro-ft-7c1e\",\"params\":{\"removed_dp_ranks\":[3]}}", "out": "202 from each participant; instruction queued"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "acceptances"}
+            {"to": "status", "call": "Save(record)", "in": "acceptances"}
           ],
-          "journal": "recovering; reconfig iro-ft-7c1e: remove dp3@identity-d1",
+          "status": "recovering; reconfig iro-ft-7c1e: remove dp3@identity-d1",
           "decision": "The controller checks terminal evidence, admitted participants and disjoint membership lists before saving and sending."
         },
         {
@@ -151,7 +151,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp1, dp2])",
@@ -160,9 +160,9 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200 from each member; usage.completion_tokens=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification cleared; incident closed"}
+            {"to": "status", "call": "Save(record)", "in": "verification cleared; incident closed"}
           ],
-          "journal": "serving; excluded dp3@identity-d1"
+          "status": "serving; excluded dp3@identity-d1"
         },
         {
           "t": "poll 7",
@@ -183,9 +183,9 @@
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Healthy"},
             {"to": "driver", "call": "Capabilities()", "out": "Grow: no"},
-            {"to": "journal", "call": "Save(record)", "in": "membership updated: excluded members on kept Pods become rejected"}
+            {"to": "status", "call": "Save(record)", "in": "membership updated: excluded members on kept Pods become rejected"}
           ],
-          "journal": "serving; admitted dp0 dp1 dp2; rejected dp3@identity-d1",
+          "status": "serving; admitted dp0 dp1 dp2; rejected dp3@identity-d1",
           "decision": "With reset-pod and Grow=false, IRO keeps Pods containing only excluded members and records those members as rejected.",
           "pods": {"pod-3": {"dp3": {"state": "dead", "membership": "rejected", "status": "healthy", "health": 503}}}
         }

@@ -1,17 +1,20 @@
-# IRO for the "a member dies" e2e test: one leader watching the LeaderWorkerSet
-# in lws.yaml, whose single Pod holds ${RANKS} vLLM ranks. The Role, the
-# RoleBinding and the journal ConfigMap live in the same namespace as the LWS.
+# IRO for the "a member dies" e2e test: one manager watching the EngineGroupSet
+# that enrols the LeaderWorkerSet in lws.yaml, whose single Pod holds ${RANKS}
+# vLLM ranks. The Role, the RoleBinding, the policies ConfigMap and the
+# EngineGroupSet live in the same namespace as the LWS.
+#
+# The EngineGroupSet CRD is cluster-scoped and installed once:
+#   kubectl --context "$CTX" apply -f deploy/kubernetes/iro.llm-d.ai_enginegroupsets.yaml
 #
 # Values that depend on the cluster are substituted from the environment:
 #
-#   NAMESPACE          namespace of the LWS, the journal and IRO (required)
+#   NAMESPACE          namespace of the LWS, the policies and IRO (required)
 #   IRO_IMAGE          operator image (required)
-#   LWS_NAME           LeaderWorkerSet to watch (dsv2lite)
+#   LWS_NAME           LeaderWorkerSet to enrol (dsv2lite)
 #   RANKS              data parallel ranks in each Pod (4)
 #   API_PORT           first rank's HTTP port (8000)
-#   IMAGE_PULL_SECRET  secret holding registry credentials (ghcr-pull-secret)
 #
-#   envsubst '${NAMESPACE} ${IRO_IMAGE} ${LWS_NAME} ${RANKS} ${API_PORT} ${IMAGE_PULL_SECRET}' \
+#   envsubst '${NAMESPACE} ${IRO_IMAGE} ${LWS_NAME} ${RANKS} ${API_PORT}' \
 #     < hack/e2e/iro.yaml | kubectl --context "$CTX" apply -f -
 apiVersion: v1
 kind: ServiceAccount
@@ -25,15 +28,21 @@ metadata:
   name: iro
   namespace: ${NAMESPACE}
 rules:
+- apiGroups: ["iro.llm-d.ai"]
+  resources: ["enginegroupsets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["iro.llm-d.ai"]
+  resources: ["enginegroupsets/status"]
+  verbs: ["get", "update", "patch"]
 - apiGroups: ["leaderworkerset.x-k8s.io"]
   resources: ["leaderworkersets"]
-  verbs: ["get"]
+  verbs: ["get", "list", "watch"]
 - apiGroups: [""]
   resources: ["pods"]
-  verbs: ["list", "delete"]
+  verbs: ["get", "list", "watch", "patch", "delete"]
 - apiGroups: [""]
   resources: ["configmaps"]
-  verbs: ["get", "create", "update"]
+  verbs: ["get", "list", "watch"]
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
   verbs: ["get", "create", "update"]
@@ -55,6 +64,38 @@ roleRef:
   name: iro
   apiGroup: rbac.authorization.k8s.io
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iro-ft-policies
+  namespace: ${NAMESPACE}
+data:
+  default: |
+    pollInterval: 1s
+    confirmWindow: 2s
+    diagnosisTimeout: 75s
+    applyTimeout: 90s
+    verifyTimeout: 2m
+    unseenTimeout: 10m
+    flapWindow: 2m
+    capacityRestore: reset-pod
+    maxAttempts: "3"
+    reconcileAfter: 10s
+---
+apiVersion: iro.llm-d.ai/v1alpha1
+kind: EngineGroupSet
+metadata:
+  name: ${LWS_NAME}
+  namespace: ${NAMESPACE}
+spec:
+  workload: lws
+  engine: vllm
+  policy: default
+  selector:
+    matchLabels:
+      llm-d.ai/deployment: ${LWS_NAME}
+      llm-d.ai/role: decode
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -71,20 +112,20 @@ spec:
         app: iro
     spec:
       serviceAccountName: iro
-      imagePullSecrets:
-      - name: ${IMAGE_PULL_SECRET}
       containers:
       - name: manager
         image: ${IRO_IMAGE}
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
         args:
         # --enable-engine-ft requires --leader-elect.
         - --leader-elect
         - --leader-election-id=iro-${LWS_NAME}
         - --enable-engine-ft
-        - --engine=vllm
-        - --workload=lws
-        - --lws-namespace=${NAMESPACE}
-        - --lws-name=${LWS_NAME}
+        - --ft-policies=iro-ft-policies
         - --vllm-ranks-per-pod=${RANKS}
         - --vllm-api-port=${API_PORT}
         resources:

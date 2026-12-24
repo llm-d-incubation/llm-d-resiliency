@@ -43,8 +43,9 @@ or browse [every failure IRO handles](docs/failures/index.md).
 
 <img src="docs/figures/architecture.svg" alt="IRO manager, its plugins and what they talk to"/>
 
-The controller knows no engine and no workload type. It talks to them through plugins, and keeps its state in a
-versioned journal so a new leader picks up a recovery where the old one stopped. See
+The controller knows no engine and no workload type. It talks to them through plugins, and keeps its state in
+the `EngineGroupSet` status, one entry per replica, so a new leader picks up a recovery where the old one
+stopped. See
 [Architecture](docs/README.md) and [Components](docs/components/index.md).
 
 </details>
@@ -64,7 +65,7 @@ cd llm-d-resiliency-operator
 make build    # make help lists every target
 
 # run with engine fault recovery on
-manager --leader-elect --enable-engine-ft --engine=vllm --workload=lws
+manager --leader-elect --enable-engine-ft --ft-policies=iro-ft-policies
 ```
 
 Flags and setup: [Getting started](docs/getting-started.md) and
@@ -73,7 +74,7 @@ Flags and setup: [Getting started](docs/getting-started.md) and
 ## Documentation
 
 - [Architecture](docs/README.md): the controller, its plugins and a fault end to end
-- [Components](docs/components/index.md): controller, workload, engine, journal, telemetry
+- [Components](docs/components/index.md): controller, workload, engine, telemetry
 - [Failures](docs/failures/index.md): every failure IRO handles, step by step
 - [Docs site](https://llm-d-incubation.github.io/llm-d-resiliency-operator/docs/): the same docs, with interactive examples
 

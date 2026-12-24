@@ -30,12 +30,12 @@ func New(log logr.Logger, stale time.Duration) *Recorder {
 	return &Recorder{log: log, stale: stale}
 }
 
-func (rec *Recorder) Stepped(record *enginefault.Record, err error) {
+func (rec *Recorder) Reconciled(record *enginefault.Record, err error) {
 	rec.mu.Lock()
 	rec.last = time.Now()
 	rec.mu.Unlock()
 	if err != nil {
-		rec.log.Error(err, "step failed", "phase", record.Phase, "reason", record.Reason)
+		rec.log.Error(err, "reconcile failed", "phase", record.Phase, "reason", record.Reason)
 	}
 }
 
@@ -70,7 +70,7 @@ func (rec *Recorder) ReleaseRequested(pods []workload.PodRef, err error) {
 }
 
 func (rec *Recorder) SaveFailed(err error) {
-	rec.log.Error(err, "journal save failed")
+	rec.log.Error(err, "status save failed")
 }
 
 func (rec *Recorder) IncidentClosed(incident *enginefault.Incident) {
@@ -86,12 +86,12 @@ func (rec *Recorder) WouldDo(from, to, reason string) {
 	rec.log.Info("dry run: would "+to, "reason", reason)
 }
 
-// Ready fails once the loop has stepped and then stopped stepping.
+// Ready fails once the loop has reconciled and then stopped reconciling.
 func (rec *Recorder) Ready() error {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if !rec.last.IsZero() && time.Since(rec.last) > rec.stale {
-		return fmt.Errorf("no completed step for %s", time.Since(rec.last).Round(time.Second))
+		return fmt.Errorf("no completed reconcile for %s", time.Since(rec.last).Round(time.Second))
 	}
 	return nil
 }

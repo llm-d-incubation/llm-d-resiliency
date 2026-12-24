@@ -14,6 +14,17 @@ import (
 
 func (fsm *controller) watch(ctx context.Context, next *Record, current *view, now time.Time) error {
 	reconfig := *next.Reconfig
+	// A call that failed and still has attempts left is sent again, and the request keeps its ID.
+	if next.LastCall != nil && next.LastCall.Kind == CallApply && next.LastCall.Result == CallRetry {
+		plan := engine.Plan{
+			Kind: engine.Change, Participants: reconfig.Participants, Remove: reconfig.Remove, Add: reconfig.Add,
+			Reason: "retry " + reconfig.ID,
+		}
+		if now.Sub(next.ReconfigSince) > fsm.config.ApplyTimeout {
+			return fsm.resetAll(ctx, next, ResetApplyDeadline, "reconfig "+reconfig.ID+" did not finish", now)
+		}
+		return fsm.apply(ctx, next, current, &reconfig, &plan, now)
+	}
 	progress := fsm.eng.Progress(current.obs, reconfig)
 	switch progress.State {
 	case engine.Succeeded:
@@ -77,6 +88,7 @@ func (fsm *controller) send(ctx context.Context, next *Record, current *view, pl
 		Remove: slices.Clone(plan.Remove), Add: slices.Clone(plan.Add),
 	}
 	next.Reconfig, next.ReconfigSince, next.Acceptances, next.Reason = &reconfig, now, nil, plan.Reason
+	next.LastCall = &CallRecord{Kind: CallApply, Started: now, Result: CallActive}
 	if noChange {
 		next.LastNoChangeReconfig = now
 	}
@@ -84,7 +96,7 @@ func (fsm *controller) send(ctx context.Context, next *Record, current *view, pl
 		if inc.Durations.Diagnose == 0 {
 			inc.Durations.Diagnose = now.Sub(inc.Opened)
 		}
-		affect(next, inc, reconfig.Remove)
+		affect(next, inc, reconfig.Remove, current.group)
 	}
 	return fsm.apply(ctx, next, current, &reconfig, plan, now)
 }
@@ -122,10 +134,32 @@ func (fsm *controller) apply(
 	}
 	next.Acceptances = acceptances
 	if err != nil {
-		fsm.finishReconfig(next, &engine.Progress{State: engine.Failed, Scope: engine.Group, Reason: err.Error()}, now)
-		return fsm.resetAll(ctx, next, ResetReconfigFailed, err.Error(), now)
+		return fsm.retried(ctx, next, err, now)
+	}
+	if next.LastCall != nil {
+		next.LastCall.Result, next.LastCall.Message = CallDone, fmt.Sprintf("%d acceptances", len(acceptances))
 	}
 	return nil
+}
+
+// retried counts a failed call. The request keeps its ID, so another attempt is the same request, and the
+// reconfig stays in flight until the attempts are spent or its deadline ends it.
+func (fsm *controller) retried(ctx context.Context, next *Record, err error, now time.Time) error {
+	if next.LastCall == nil {
+		next.LastCall = &CallRecord{Kind: CallApply, Started: now}
+	}
+	next.LastCall.Attempts++
+	next.LastCall.Message = err.Error()
+	if next.LastCall.Attempts < fsm.config.MaxAttempts {
+		next.LastCall.Result = CallRetry
+		if saveErr := fsm.save(ctx, next); saveErr != nil {
+			return saveErr
+		}
+		return nil
+	}
+	next.LastCall.Result = CallFailed
+	fsm.finishReconfig(next, &engine.Progress{State: engine.Failed, Scope: engine.Group, Reason: err.Error()}, now)
+	return fsm.resetAll(ctx, next, ResetReconfigFailed, err.Error(), now)
 }
 
 func checkPlan(next *Record, current *view, plan *engine.Plan) string {
@@ -161,7 +195,7 @@ func checkPlan(next *Record, current *view, plan *engine.Plan) string {
 }
 
 func (fsm *controller) verify(ctx context.Context, next *Record, current *view, now time.Time) error {
-	// A Verify that outlives its share of the step is a failed check, not a stall.
+	// A Verify that outlives its share of the reconcile is a failed check, not a stall.
 	verifyCtx, cancel := context.WithTimeout(ctx, fsm.config.ApplyTimeout/2)
 	err := fsm.eng.Verify(verifyCtx, current.obs, next.Verifying)
 	cancel()
@@ -198,7 +232,7 @@ func (fsm *controller) resetAll(ctx context.Context, next *Record, reason ResetR
 		next.Pods[uid] = pod
 	}
 	next.Members, next.Verifying, next.VerifyFailedSince, next.LastNoChangeReconfig = nil, nil, time.Time{}, time.Time{}
-	next.UnseenSince, next.UnseenByDiscover = time.Time{}, false
+	next.UnseenSince = time.Time{}
 	if inc := next.Incident; inc != nil && inc.Durations.Diagnose == 0 {
 		inc.Durations.Diagnose = now.Sub(inc.Opened)
 	}

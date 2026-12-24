@@ -18,6 +18,11 @@ spec:
       containers:
       - command:
         - /manager
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
         image: {{$IMAGE_NAME}}
         name: manager
         securityContext:

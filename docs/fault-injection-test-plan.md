@@ -50,10 +50,10 @@ questions.
 
 ## 3. Catalog-anchored fault matrix
 
-Flag/deadline names below are the defaults from the controller docs:
-`--ft-diagnosis-timeout` (75s), `--ft-apply-timeout` (90s),
-`--ft-verify-timeout` (2m), `--ft-unseen-timeout`, `--ft-capacity-restore`
-(`reset-pod` default / `reset-all` / `release`), and rule `FlapWindow` (C6).
+Policy key names below are the defaults from the controller docs:
+`diagnosisTimeout` (75s), `applyTimeout` (90s),
+`verifyTimeout` (2m), `unseenTimeout`, `capacityRestore`
+(`reset-pod` default / `reset-all` / `release`), and rule `flapWindow` (C6).
 
 ### Engine Members
 
@@ -138,7 +138,7 @@ Flag/deadline names below are the defaults from the controller docs:
   `Policy.Plan` returns `Wait`.
 - *Injection (GPU)*: hang one rank's RPC/collective participation without
   exiting, and don't release it.
-- *Pass criteria*: group stays `recovering` until `--ft-diagnosis-timeout`
+- *Pass criteria*: group stays `recovering` until `diagnosisTimeout`
   (75s default) elapses with `Policy` still returning `Wait`, then a full
   group reset — not a targeted remove, since nothing proved the member
   `Terminal`. Detect-to-reset should land at diagnosis timeout + ~1 poll
@@ -190,7 +190,7 @@ Flag/deadline names below are the defaults from the controller docs:
   the replacement (e.g. an unschedulable replacement Pod).
 - *Pass criteria*: member marked rejected, Pod not retried; group stays
   below full until the next full reset under the default
-  `--ft-capacity-restore=reset-pod`. Separately test `reset-all`: it must
+  `capacityRestore` (`reset-pod`). Separately test `reset-all`: it must
   force a full reset instead and never leave the group below full — these
   are two different pass criteria, not one test with two flag values
   glossed over.
@@ -220,10 +220,10 @@ Flag/deadline names below are the defaults from the controller docs:
 
 **10. [A reconfig never finishes](https://llm-d-incubation.github.io/llm-d-resiliency-operator/docs/failures/reconfig-hangs)**
 - *Injection (kind)*: fake engine's `Progress` stays `Running` past a
-  shortened test `--ft-apply-timeout`.
+  shortened test `applyTimeout`.
 - *Injection (GPU)*: block the rejoin/rendezvous path so `Apply` never
   completes.
-- *Pass criteria*: reset triggers at `--ft-apply-timeout` (90s default) + 1
+- *Pass criteria*: reset triggers at `applyTimeout` (90s default) + 1
   poll, not materially earlier or later.
 - *Production signal(s)*: rendezvous timeout, general case.
 
@@ -232,7 +232,7 @@ Flag/deadline names below are the defaults from the controller docs:
   though `Progress=Succeeded`.
 - *Injection (GPU)*: force a reconfig to apply cleanly but leave one rank
   unable to actually serve tokens.
-- *Pass criteria*: retries for `--ft-verify-timeout` (2m default), then
+- *Pass criteria*: retries for `verifyTimeout` (2m default), then
   resets with reason `verify_failed`; while the check retries, the record
   stays in `serving` (a failed `Verify` is not an engine fault), with the
   checked members in `Verifying` and the incident open, so recovery is not
@@ -252,7 +252,7 @@ Flag/deadline names below are the defaults from the controller docs:
 ### IRO Itself
 
 **13. [The IRO leader dies mid-reconfig](https://llm-d-incubation.github.io/llm-d-resiliency-operator/docs/failures/leader-dies)**
-- *Injection (kind)*: kill the leader (or force a journal save conflict)
+- *Injection (kind)*: kill the leader (or force a status save conflict)
   at each of three points: before `Apply`, after `Apply` but before
   acceptances are saved, after acceptances are saved but before
   `Progress=Succeeded`. The fake engine's `Progress` returns `NotStarted`
@@ -282,15 +282,15 @@ Flag/deadline names below are the defaults from the controller docs:
   NetworkPolicy to the engine Pods' control port), leaving the
   operator-to-API-server path intact.
 - *Pass criteria*: deadlines pause (not reset immediately) while `Discover`
-  keeps working; `--ft-unseen-timeout` only counts time while `Discover`
+  keeps working; `unseenTimeout` only counts time while `Discover`
   succeeds and `Observe` returns nothing; time during which `Discover`
   itself is failing must be excluded from that clock — assert this
   distinction explicitly, it's easy to get backwards in an implementation.
 - *Production signal(s)*: distributed network error, scoped to the
   operator's own connectivity rather than inter-rank connectivity.
 
-**15. [The journal is lost](https://llm-d-incubation.github.io/llm-d-resiliency-operator/docs/failures/journal-lost)**
-- *Injection (kind/GPU)*: delete the journal's backing record while the
+**15. The status is lost**
+- *Injection (kind/GPU)*: clear the set's `status.groups` entry while the
   group serves.
 - *Pass criteria*: controller starts over, re-admits every currently-
   serving member without a reset; ends "the same group, never reset."
@@ -332,16 +332,16 @@ own restart budget) or whether IRO needs a bounded wait here too. Needs a
 decision before testing either way, since "pass" and "fail" are currently
 undefined for this case.
 
-**D. Journal conflict as its own scenario.** The mechanics (CAS,
-`ErrConflict`, reload-and-continue) are already fully specified on the
-journal component page, but there's no `failures/` page walking through
-"two leaders briefly overlap" in the same "what IRO sees / what IRO does /
-ends with" shape as the other 15. Proposed: add that page using the
-existing journal-component language verbatim — this is a documentation
-gap, not a behavior gap, so it should be quick to close and then fold into
-§3 as a 16th row.
+**D. Status save conflict as its own scenario.** The mechanics (per-entry
+conflict, `ErrConflict`, reload-and-continue) are already fully specified
+on the controller page and in `docs/design/namespaced-controller.md`, but
+there's no `failures/` page walking through "two leaders briefly overlap"
+in the same "what IRO sees / what IRO does / ends with" shape as the other
+15. Proposed: add that page using the existing controller language
+verbatim — this is a documentation gap, not a behavior gap, so it should
+be quick to close and then fold into §3 as a 16th row.
 
-**E. RBAC gap mid-recovery.** No existing page. `Discover`, journal `Save`,
+**E. RBAC gap mid-recovery.** No existing page. `Discover`, status saves
 and `Apply`/`Reset` calls already return errors generically; proposed
 contract: confirm that a `Forbidden` response is meant to be handled
 exactly like any other call error (log, retry on next poll, no special
@@ -395,7 +395,7 @@ number.
 
 ## 7. Open questions
 
-1. Scenario #13's idle-failover variant and §4.D's journal-conflict page
+1. Scenario #13's idle-failover variant and §4.D's status-conflict page
    both look like quick documentation additions rather than new behavior —
    worth confirming that read is correct before either is written up, in
    case either hides a real behavior gap.

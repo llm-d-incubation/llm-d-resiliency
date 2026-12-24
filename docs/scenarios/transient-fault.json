@@ -44,7 +44,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: remove nobody, add nobody (a retry)"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {"to": "driver", "call": "Probe(observation)", "out": "no serving rank; no HTTP requests"}
           ]
         },
@@ -64,7 +64,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Change: retry with no membership change"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig iro-ft-1: retry"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig iro-ft-1: retry"},
             {
               "to": "driver",
               "call": "Apply(observation, reconfig)",
@@ -74,7 +74,7 @@
                 {"call": "POST /v1/fault_tolerance/apply", "in": "to dp0, dp1, dp2, dp3; {\"instruction\":\"retry\",\"request_id\":\"iro-ft-1\",\"params\":{}}", "out": "202 from each participant; instruction queued"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
+            {"to": "status", "call": "Save(record)", "in": "acceptances of iro-ft-1"}
           ]
         },
         {
@@ -94,7 +94,7 @@
               ]
             },
             {"to": "policy", "call": "Progress(observation, reconfig)", "out": "Succeeded"},
-            {"to": "journal", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
+            {"to": "status", "call": "Save(record)", "in": "reconfig completed; removed members excluded; phase serving; participants pending verification"},
             {
               "to": "driver",
               "call": "Verify(observation, [dp0, dp1, dp2, dp3])",
@@ -103,7 +103,7 @@
                 {"call": "POST /v1/completions", "in": "to dp0, dp1, dp2, dp3; {\"prompt\":\"One plus one equals\",\"max_tokens\":8,\"temperature\":0,\"ignore_eos\":true}", "out": "200 from each member; usage.completion_tokens=8"}
               ]
             },
-            {"to": "journal", "call": "Save(record)", "in": "verification cleared; incident closed"}
+            {"to": "status", "call": "Save(record)", "in": "verification cleared; incident closed"}
           ]
         }
       ]

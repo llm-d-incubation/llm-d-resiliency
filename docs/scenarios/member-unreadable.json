@@ -45,7 +45,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Wait: waiting for dp2 (unreachable)"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {
               "to": "driver",
               "call": "Probe(observation)",
@@ -76,7 +76,7 @@
           ]
         },
         {
-          "title": "dp2 stays unknown past --ft-diagnosis-timeout",
+          "title": "dp2 stays unknown past diagnosisTimeout",
           "phase": "starting",
           "pods": {"pod-0": {"dp0": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-1": {"dp1": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}, "pod-2": {"dp2": {"state": "unknown", "membership": "untracked", "status": "unread"}}, "pod-3": {"dp3": {"state": "serving", "membership": "untracked", "status": "healthy", "health": 200}}},
           "calls": [
@@ -92,10 +92,10 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Wait"},
-            {"to": "journal", "call": "Save(record)", "in": "phase starting; saved Pods marked Removing; membership cleared"},
+            {"to": "status", "call": "Save(record)", "in": "phase starting; saved Pods marked Removing; membership cleared"},
             {"to": "workload", "call": "ResetAll(pods)", "in": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d1); reason: diagnosis_deadline", "out": "reset requested for the saved UIDs; the workload recreates the group asynchronously"}
           ],
-          "journal": "starting; membership cleared; saved Pods marked Removing",
+          "status": "starting; membership cleared; saved Pods marked Removing",
           "decision": "IRO saves the reset intent, then asks the workload to recreate the saved Pod UIDs."
         },
         {

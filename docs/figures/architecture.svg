@@ -9,8 +9,8 @@
 <text x="74.0" y="374.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">one step per poll</text>
 <text x="74.0" y="392.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">phases, deadlines, checks</text>
 <rect x="540.0" y="140.0" width="260.0" height="66.0" rx="6" fill="#f1f3f4" stroke="#5f6368" stroke-width="2"/>
-<text x="554.0" y="164.0" font-size="14" fill="#202124" text-anchor="start" font-weight="700" xml:space="preserve">Journal</text>
-<text x="554.0" y="184.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">versioned record, Load / Save</text>
+<text x="554.0" y="164.0" font-size="14" fill="#202124" text-anchor="start" font-weight="700" xml:space="preserve">EngineGroupSet status</text>
+<text x="554.0" y="184.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">record, read and saved</text>
 <rect x="540.0" y="260.0" width="260.0" height="78.0" rx="6" fill="#f1f3f4" stroke="#5f6368" stroke-width="2"/>
 <text x="554.0" y="284.0" font-size="14" fill="#202124" text-anchor="start" font-weight="700" xml:space="preserve">Workload</text>
 <text x="554.0" y="304.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">one group of Pods</text>
@@ -31,7 +31,7 @@
 <text x="554.0" y="664.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">metrics, Events, logs</text>
 <path d="M 165.0 330.0 L 165.0 173.0 L 540.0 173.0" fill="none" stroke="#1a73e8" stroke-width="1.8"/>
 <polygon points="540.0,173.0 530.8,176.9 530.8,169.1" fill="#1a73e8"/>
-<text x="350.0" y="165.0" font-size="12" fill="#1a73e8" text-anchor="middle" xml:space="preserve">Load, Save</text>
+<text x="350.0" y="165.0" font-size="12" fill="#1a73e8" text-anchor="middle" xml:space="preserve">read, save</text>
 <path d="M 270.0 360.0 L 470.0 360.0 L 470.0 299.0 L 540.0 299.0" fill="none" stroke="#1a73e8" stroke-width="1.8"/>
 <polygon points="540.0,299.0 530.8,302.9 530.8,295.1" fill="#1a73e8"/>
 <text x="284.0" y="336.0" font-size="12" fill="#1a73e8" text-anchor="start" xml:space="preserve">Discover, Reset,</text>

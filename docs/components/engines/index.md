@@ -240,7 +240,7 @@ after a reconfig succeeds, for the members that took part or joined.
 ```go
 Verify(ctx, obs, []MemberID{"m0@identity-a1", "m1@identity-b1", "m2@identity-c1"})
 // nil
-// or: error "m1@identity-b1: no tokens generated". The controller retries every poll for --ft-verify-timeout, then resets.
+// or: error "m1@identity-b1: no tokens generated". The controller retries every poll for verifyTimeout, then resets.
 ```
 
 ## Growing back
@@ -249,7 +249,7 @@ Verify(ctx, obs, []MemberID{"m0@identity-a1", "m1@identity-b1", "m2@identity-c1"
 new members into a running group.
 
 An engine that cannot grow returns `{Grow: false}`. The controller then never resets a single Pod, since the
-engine could not take its members back. With the default `--ft-capacity-restore`, the group keeps serving with
+engine could not take its members back. With the default `capacityRestore`, the group keeps serving with
 fewer members; with `reset-all`, IRO resets the whole group. Shrinking needs no capability: a policy that cannot
 shrink never plans `Remove`.
 

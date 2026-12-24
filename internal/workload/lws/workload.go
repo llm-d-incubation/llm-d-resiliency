@@ -12,21 +12,26 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/llm-d/llm-d-resiliency-operator/internal/journal"
-	"github.com/llm-d/llm-d-resiliency-operator/internal/journal/configmap"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
 
@@ -37,15 +42,12 @@ const (
 	activePortsAnnotation = "llm-d.ai/active-ports"
 )
 
+// Options are the manager-wide settings of the plugin. Which target it serves comes from the set's selector.
 type Options struct {
-	Namespace        string
-	Name             string
 	EngineContainers []string
 }
 
 func (options *Options) BindFlags(flags *flag.FlagSet) {
-	flags.StringVar(&options.Namespace, "lws-namespace", "default", "namespace of the LeaderWorkerSet")
-	flags.StringVar(&options.Name, "lws-name", "", "name of the LeaderWorkerSet")
 	flags.Func("lws-engine-containers",
 		"comma-separated containers that run the engine; their restarts change a Pod's identity "+
 			"(default: every container in spec.containers)",
@@ -60,82 +62,206 @@ func (options *Options) BindFlags(flags *flag.FlagSet) {
 		})
 }
 
-func (options *Options) New(reader client.Reader, writer client.Client) (workload.Workload, journal.Journal, error) {
-	if reader == nil || writer == nil || options.Namespace == "" || options.Name == "" {
-		return nil, nil, errors.New("LWS workload needs --lws-namespace and --lws-name")
+// Sources are the objects whose changes can matter: the target itself, and its Pods.
+func (*Options) Sources() []workload.Source {
+	pods := labels.NewSelector()
+	requirement, err := labels.NewRequirement(labelPrefix+"name", selection.Exists, nil)
+	if err == nil {
+		pods = pods.Add(*requirement)
 	}
-	lws := &Workload{
-		reader: reader, writer: writer, namespace: options.Namespace, name: options.Name,
-		engines: slices.Clone(options.EngineContainers),
+	return []workload.Source{
+		{Object: &unstructured.Unstructured{
+			Object: map[string]any{"apiVersion": "leaderworkerset.x-k8s.io/v1", "kind": "LeaderWorkerSet"},
+		}},
+		{Object: &corev1.Pod{}, Predicate: podChanged(pods)},
 	}
-	return lws, configmap.New(reader, writer, lws.object()), nil
+}
+
+// podChanged passes a Pod whose deletion, phase, readiness, restart count or labels changed.
+func podChanged(pods labels.Selector) predicate.Predicate {
+	relevant := func(object client.Object) bool {
+		return pods.Matches(labels.Set(object.GetLabels()))
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(update event.UpdateEvent) bool {
+			if !relevant(update.ObjectNew) {
+				return false
+			}
+			old, ok := update.ObjectOld.(*corev1.Pod)
+			if !ok {
+				return true
+			}
+			next, ok := update.ObjectNew.(*corev1.Pod)
+			if !ok {
+				return true
+			}
+			return old.Status.Phase != next.Status.Phase ||
+				readyOf(old) != readyOf(next) ||
+				restartsOf(old) != restartsOf(next) ||
+				!maps.Equal(old.Labels, next.Labels)
+		},
+		DeleteFunc: func(removal event.DeleteEvent) bool { return relevant(removal.Object) },
+	}
+}
+
+func readyOf(pod *corev1.Pod) bool {
+	for index := range pod.Status.Conditions {
+		if pod.Status.Conditions[index].Type == corev1.PodReady {
+			return pod.Status.Conditions[index].Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+func restartsOf(pod *corev1.Pod) int32 {
+	restarts := int32(0)
+	for index := range pod.Status.ContainerStatuses {
+		restarts += pod.Status.ContainerStatuses[index].RestartCount
+	}
+	return restarts
+}
+
+func (options *Options) New(
+	reader client.Reader, writer client.Client, group workload.GroupOptions,
+) (workload.Workload, error) {
+	if reader == nil || writer == nil || group.Namespace == "" || group.Selector == nil {
+		return nil, errors.New("the LWS workload needs a namespace and a selector")
+	}
+	return &Workload{
+		reader:    reader,
+		writer:    writer,
+		namespace: group.Namespace,
+		selector:  group.Selector,
+		engines:   slices.Clone(options.EngineContainers),
+	}, nil
 }
 
 type Workload struct {
 	reader    client.Reader
 	writer    client.Client
 	namespace string
-	name      string
+	selector  labels.Selector
 	engines   []string
+	// target is the object the last Discover matched. The calls that name a Pod read it, and the reconcile loop
+	// reaches them only after a Discover of the same set.
+	target workload.Target
 }
 
-func (lws *Workload) Discover(ctx context.Context) (workload.Group, error) {
-	set := lws.object()
-	if err := lws.reader.Get(ctx, client.ObjectKeyFromObject(set), set); err != nil {
-		return workload.Group{}, err
-	}
-	recreates, err := spec(set)
+func (lws *Workload) Discover(ctx context.Context) (workload.Discovery, error) {
+	set, err := lws.resolve(ctx)
 	if err != nil {
-		return workload.Group{}, err
+		return workload.Discovery{}, err
+	}
+	name := set.GetName()
+	lws.target = workload.Target{Name: name, UID: string(set.GetUID())}
+	replicas, recreates, err := spec(set)
+	if err != nil {
+		return workload.Discovery{}, err
 	}
 	var list corev1.PodList
 	if err := lws.reader.List(ctx, &list, client.InNamespace(lws.namespace), client.MatchingLabels{
-		labelPrefix + "name": lws.name, labelPrefix + "group-index": "0",
+		labelPrefix + "name": name,
 	}); err != nil {
-		return workload.Group{}, err
+		return workload.Discovery{}, err
 	}
-	var group workload.Group
-	var leader *corev1.Pod
+	groups := make([]workload.Group, replicas)
+	for index := range groups {
+		groups[index].Index = int32(index) //nolint:gosec // The index comes from the slice length.
+	}
+	pods := map[int32][]corev1.Pod{}
+	leaders := map[int32]*corev1.Pod{}
 	for index := range list.Items {
 		pod := &list.Items[index]
-		worker, err := strconv.Atoi(pod.Labels[labelPrefix+"worker-index"])
-		if err != nil || worker < 0 || pod.Name != lws.podName(worker) {
-			return workload.Group{}, fmt.Errorf("invalid worker identity for Pod %s", pod.Name)
+		number, worker, err := lws.parse(name, pod)
+		if err != nil {
+			return workload.Discovery{}, err
 		}
 		if worker == 0 {
-			leader = pod
+			leaders[number] = pod
 		}
-		id, err := identity(pod, lws.engines)
-		if err != nil {
-			return workload.Group{}, err
-		}
-		active, activeSet := activePortsOf(pod)
-		group.Pods = append(group.Pods, workload.Pod{
-			Name: pod.Name, UID: string(pod.UID), IP: pod.Status.PodIP, Index: worker,
-			Identity: id, Node: pod.Spec.NodeName, State: state(pod),
-			ActivePorts: active, ActivePortsSet: activeSet,
-		})
+		pods[number] = append(pods[number], *pod)
 	}
-	slices.SortFunc(group.Pods, func(left, right workload.Pod) int { return cmp.Compare(left.Index, right.Index) })
-	group.RecreateStopped = annotated(leader, budgetExhausted)
-	group.Recreating = !group.RecreateStopped && recreating(leader, list.Items, recreates)
-	return group, nil
+	for number, groupPods := range pods {
+		if int(number) >= len(groups) {
+			// The replica is going away, and the workload removes its Pods.
+			continue
+		}
+		group := &groups[number]
+		for index := range groupPods {
+			pod := &groupPods[index]
+			id, err := identity(pod, lws.engines)
+			if err != nil {
+				return workload.Discovery{}, err
+			}
+			worker, err := strconv.Atoi(pod.Labels[labelPrefix+"worker-index"])
+			if err != nil {
+				return workload.Discovery{}, fmt.Errorf("invalid worker index for Pod %s", pod.Name)
+			}
+			active, activeSet := activePortsOf(pod)
+			group.Pods = append(group.Pods, workload.Pod{
+				Name: pod.Name, UID: string(pod.UID), IP: pod.Status.PodIP, Index: worker,
+				Identity: id, Node: pod.Spec.NodeName, State: state(pod),
+				ActivePorts: active, ActivePortsSet: activeSet,
+			})
+		}
+		slices.SortFunc(group.Pods, func(left, right workload.Pod) int { return cmp.Compare(left.Index, right.Index) })
+		group.RecreateStopped = annotated(leaders[number], budgetExhausted)
+		group.Recreating = !group.RecreateStopped && recreating(leaders[number], groupPods, recreates)
+	}
+	return workload.Discovery{Target: lws.target, Groups: groups}, nil
+}
+
+// resolve finds the one object the selector matches.
+func (lws *Workload) resolve(ctx context.Context) (*unstructured.Unstructured, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "leaderworkerset.x-k8s.io", Version: "v1", Kind: "LeaderWorkerSetList",
+	})
+	if err := lws.reader.List(ctx, list, client.InNamespace(lws.namespace),
+		client.MatchingLabelsSelector{Selector: lws.selector}); err != nil {
+		return nil, err
+	}
+	switch len(list.Items) {
+	case 0:
+		return nil, workload.ErrNoTarget
+	case 1:
+		return &list.Items[0], nil
+	}
+	return nil, workload.ErrAmbiguousTarget
+}
+
+// parse reads a Pod's place in the target, and refuses a Pod whose name does not match it.
+//
+//nolint:gocritic // Naming the results would not say more than the paragraph above.
+func (lws *Workload) parse(target string, pod *corev1.Pod) (int32, int, error) {
+	number, err := strconv.Atoi(pod.Labels[labelPrefix+"group-index"])
+	if err != nil || number < 0 {
+		return 0, 0, fmt.Errorf("invalid group index for Pod %s", pod.Name)
+	}
+	worker, parseErr := strconv.Atoi(pod.Labels[labelPrefix+"worker-index"])
+	if parseErr != nil || worker < 0 || pod.Name != podName(target, int32(number), worker) { //nolint:gosec // Checked above.
+		return 0, 0, fmt.Errorf("invalid worker identity for Pod %s", pod.Name)
+	}
+	return int32(number), worker, nil //nolint:gosec // Checked above.
 }
 
 func (lws *Workload) Reset(ctx context.Context, pods []workload.PodRef) error {
 	for _, pod := range pods {
-		if pod.Name == lws.podName(0) {
+		if lws.isLeader(pod) {
+			// The LWS recreates the whole replica when its leader goes, so ResetAll owns that Pod.
 			return workload.ErrUnsupported
 		}
 		if pod.UID == "" {
 			return fmt.Errorf("pod %s has no UID", pod.Name)
 		}
 	}
-	set := lws.object()
-	if err := lws.reader.Get(ctx, client.ObjectKeyFromObject(set), set); err != nil {
+	set, err := lws.resolve(ctx)
+	if err != nil {
 		return err
 	}
-	recreates, err := spec(set)
+	_, recreates, err := spec(set)
 	if err != nil {
 		return err
 	}
@@ -149,12 +275,19 @@ func (lws *Workload) Reset(ctx context.Context, pods []workload.PodRef) error {
 	return errors.Join(errs...)
 }
 
+// ResetAll deletes the leader of the group its Pods belong to, which makes the LWS recreate that group.
 func (lws *Workload) ResetAll(ctx context.Context, pods []workload.PodRef) error {
-	index := slices.IndexFunc(pods, func(pod workload.PodRef) bool { return pod.Name == lws.podName(0) })
+	index := slices.IndexFunc(pods, lws.isLeader)
 	if index < 0 {
 		return errors.New("ResetAll needs the leader Pod")
 	}
 	return lws.delete(ctx, pods[index], client.PropagationPolicy(metav1.DeletePropagationForeground))
+}
+
+// isLeader reports whether the Pod is the leader of its group: <lws>-<group>.
+func (lws *Workload) isLeader(pod workload.PodRef) bool {
+	number, err := strconv.Atoi(strings.TrimPrefix(pod.Name, lws.target.Name+"-"))
+	return err == nil && pod.Name == podName(lws.target.Name, int32(number), 0) //nolint:gosec // Few digits.
 }
 
 func (*Workload) Release(context.Context, []workload.PodRef) error {
@@ -242,24 +375,18 @@ func (lws *Workload) delete(ctx context.Context, ref workload.PodRef, options ..
 	return err
 }
 
-func (lws *Workload) object() *unstructured.Unstructured {
-	set := &unstructured.Unstructured{}
-	set.SetAPIVersion("leaderworkerset.x-k8s.io/v1")
-	set.SetKind("LeaderWorkerSet")
-	set.SetNamespace(lws.namespace)
-	set.SetName(lws.name)
-	return set
-}
-
-func (lws *Workload) podName(index int) string {
-	if index == 0 {
-		return lws.name + "-0"
+func podName(target string, group int32, worker int) string {
+	leader := target + "-" + strconv.Itoa(int(group))
+	if worker == 0 {
+		return leader
 	}
-	return lws.name + "-0-" + strconv.Itoa(index)
+	return leader + "-" + strconv.Itoa(worker)
 }
 
-// spec reports whether the LWS recreates the whole group when one Pod fails.
-func spec(set *unstructured.Unstructured) (bool, error) {
+// spec reports how many replicas the LWS holds, and whether it recreates a group when one of its Pods fails.
+//
+//nolint:gocritic // Naming the results would not say more than the sentence above.
+func spec(set *unstructured.Unstructured) (int32, bool, error) {
 	var value struct {
 		Spec struct {
 			Replicas             *int64 `json:"replicas"`
@@ -271,26 +398,30 @@ func spec(set *unstructured.Unstructured) (bool, error) {
 		} `json:"spec"`
 	}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(set.Object, &value); err != nil {
-		return false, err
+		return 0, false, err
 	}
 	template := value.Spec.LeaderWorkerTemplate
 	switch {
 	case !set.GetDeletionTimestamp().IsZero():
-		return false, errors.New("LWS is being deleted")
-	case value.Spec.Replicas == nil || *value.Spec.Replicas != 1:
-		return false, errors.New("LWS must have exactly one replica")
+		return 0, false, errors.New("LWS is being deleted")
+	case value.Spec.Replicas == nil || *value.Spec.Replicas < 0:
+		return 0, false, errors.New("LWS needs a replica count")
 	case template.Size == nil || *template.Size < 1:
-		return false, errors.New("LWS group size must be positive")
+		return 0, false, errors.New("LWS group size must be positive")
 	case value.Spec.GroupIdentity != "" && value.Spec.GroupIdentity != "Ordinal":
-		return false, errors.New("LWS groupIdentity must be Ordinal")
+		return 0, false, errors.New("LWS groupIdentity must be Ordinal")
+	}
+	replicas := int32(*value.Spec.Replicas) //nolint:gosec // Refuses more replicas than a set can hold.
+	if int64(replicas) != *value.Spec.Replicas {
+		return 0, false, errors.New("LWS has too many replicas")
 	}
 	switch template.RestartPolicy {
 	case "", "RecreateGroupOnPodRestart":
-		return true, nil
+		return replicas, true, nil
 	case "None":
-		return false, nil
+		return replicas, false, nil
 	}
-	return false, fmt.Errorf("unsupported LWS restartPolicy %q", template.RestartPolicy)
+	return 0, false, fmt.Errorf("unsupported LWS restartPolicy %q", template.RestartPolicy)
 }
 
 func recreating(leader *corev1.Pod, pods []corev1.Pod, recreates bool) bool {

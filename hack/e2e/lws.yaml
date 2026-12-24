@@ -10,7 +10,7 @@
 #
 # Values that depend on the cluster are substituted from the environment:
 #
-#   NAMESPACE          namespace of the LWS and the journal (required)
+#   NAMESPACE          namespace of the LWS (required)
 #   VLLM_IMAGE         fault-tolerance vLLM image (required)
 #   LWS_NAME           LeaderWorkerSet and Pod prefix (dsv2lite)
 #   RANKS              data parallel ranks, one GPU each (4)
@@ -34,6 +34,9 @@ kind: LeaderWorkerSet
 metadata:
   name: ${LWS_NAME}
   namespace: ${NAMESPACE}
+  labels:
+    llm-d.ai/deployment: ${LWS_NAME}
+    llm-d.ai/role: decode
 spec:
   replicas: 1
   rolloutStrategy:
@@ -48,6 +51,8 @@ spec:
       metadata:
         labels:
           app: ${LWS_NAME}
+          llm-d.ai/deployment: ${LWS_NAME}
+          llm-d.ai/role: decode
         annotations:
           k8s.v1.cni.cncf.io/networks: ${SRIOV_NETWORK}
       spec:
@@ -159,6 +164,9 @@ spec:
             # and IRO's 75s diagnosis deadline resets the group. 30s surfaces
             # the fault with room left for the reconfig inside the engine's
             # 120s recovery timeout.
+            # The EPLB communicator is pinned to torch_gloo: the image's
+            # default picks NIXL, whose communicator fails to initialize in
+            # this Pod and takes engine core startup down.
             for r in $(seq 0 $(( ${RANKS} - 1 ))); do
               CUDA_VISIBLE_DEVICES=$r vllm serve ${MODEL} \
                 --port $(( ${API_PORT} + r )) \
@@ -173,9 +181,9 @@ spec:
                 --data-parallel-rank $r \
                 --enable-expert-parallel \
                 --enable-eplb \
-                --all2all-backend nixl_ep \
+                --all2all-backend deepep_low_latency \
                 --cpu-distributed-timeout-seconds 30 \
-                --eplb-config '{"num_redundant_experts": 32}' \
+                --eplb-config '{"num_redundant_experts": 32, "communicator": "torch_gloo"}' \
                 --gpu-memory-utilization 0.85 &
             done
             wait -n

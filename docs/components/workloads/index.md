@@ -2,11 +2,12 @@
 
 ## What it does
 
-The workload plugin owns the Pods of one engine group. It does five things:
+The workload plugin owns the Pods behind one target object, the workload object a set's label selector matches.
+It does five things:
 
-- **reports** the group's Pods as they are right now,
-- **replaces** named Pods with new Pods in the same place, while the rest of the group keeps running,
-- **recreates** the whole group,
+- **reports** the target and each replica's Pods as they are right now,
+- **replaces** named Pods with new Pods in the same place, while the rest of the replica keeps running,
+- **recreates** one replica's whole group,
 - **releases** Pods: removes them and frees their GPUs. It never adds Pods.
 - **opens ports** to the router: writes which serving ports on a Pod may take traffic.
 
@@ -14,17 +15,21 @@ It remembers nothing: no earlier calls, no earlier groups. Every answer comes fr
 restarted IRO or a new leader gets the same answers. Deciding whether this is still the same group is the
 [controller's](../controller.md#same-group-or-a-new-one) job. It knows nothing about engines beyond which of
 its containers run one: no ranks, processes, or which ports an engine serves. It writes the port numbers the
-controller gives it, without interpreting them. Each workload type brings its own plugin.
+controller gives it, without interpreting them.
+
+Which target it serves comes from the set: the controller builds the plugin with `GroupOptions`, the set's
+namespace and label selector, and `Discover` reports the one object the selector matches. `Sources` lists the
+object kinds whose changes can matter, and the controller matches their labels against each set's selector.
 
 ## What it talks to
 
 | With | Calls | When | Returns |
 |---|---|---|---|
-| Controller → workload | `Discover` | every poll | the group's Pods as they are now |
+| Controller → workload | `Discover` | every reconcile | the target and every replica's Pods as they are now |
 | | `Reset` | when Pods hold only removed members | nothing; the next `Discover` shows the new Pods |
 | | `ResetAll` | when the whole group must be recreated | nothing; the next `Discover` shows the new group |
 | | `Release` | when failed Pods are given back | nothing; the next `Discover` shows them gone |
-| | `SetActivePorts` | after a poll that saved the record, when a Pod's reported ports differ | nothing; the Pod's routing annotation shows the admitted ports |
+| | `SetActivePorts` | after a reconcile that saved the record, when a Pod's reported ports differ | nothing; the Pod's routing annotation shows the admitted ports |
 | Workload → Kubernetes | its own Kubernetes objects | inside the calls above | |
 
 It never talks to the engine. How often a group may be recreated, and when to stop, is the workload's own
@@ -60,10 +65,10 @@ A workload that will recreate the group because of what it sees reports `Recreat
 the leader is deleted. Otherwise the controller may plan a reconfig for a group that is about to go.
 `Recreating` follows the workload's own restart policy, which may count every container.
 
-## Every poll
+## Every reconcile
 
-The controller calls `Discover` every poll. It calls `Reset`, `ResetAll` or `Release` only when it decided Pods
-must go, saves that first, and repeats the call every poll until `Discover` shows the result.
+The controller calls `Discover` every reconcile. It calls `Reset`, `ResetAll` or `Release` only when it decided
+Pods must go, saves that first, and repeats the call every reconcile until `Discover` shows the result.
 
 [example workload-calls]: ../../scenarios/workload-calls.json
 
@@ -74,8 +79,8 @@ must go, saves that first, and repeats the call every poll until `Discover` show
 | | |
 |---|---|
 | **Input** | none |
-| **Output** | a [`Group`](#objects), or an error |
-| **Errors** | only when the workload cannot be read, or its spec is not supported. Starting, terminating and missing Pods are facts, not errors: the controller must see them, not lose sight of the group. |
+| **Output** | a [`Discovery`](#objects): the target and one `Group` per replica, or an error |
+| **Errors** | `ErrNoTarget` and `ErrAmbiguousTarget` when the selector matches none or several objects, and an error when the workload cannot be read or its spec is not supported. Starting, terminating and missing Pods are facts, not errors: the controller must see them, not lose sight of the group. |
 | **Side effects** | none |
 
 While `pod-3` is reset in [a member dies](../../failures/member-dies.md):
@@ -91,7 +96,7 @@ Pods:
 ```
 
 `pod-3` has a new UID: it is a new Pod in the same place. `Discover` does not say that the old one was reset on
-purpose; the controller knows that from its journal. Pods are sorted by `Index`.
+purpose; the controller knows that from the status record. Pods are sorted by `Index`.
 
 ## Replacing failed Pods
 
@@ -185,7 +190,7 @@ router cannot send it traffic before its members are admitted.
 ## Later: disaggregated sets
 
 A prefill/decode set holds several engine groups with different roles. Proposal: each engine group is one
-recovery unit with its own `Group`, journal record and controller loop, and the workload lists the units. This
+recovery unit with its own `Group`, `status.groups` entry and controller loop, and the workload lists the units. This
 is open decision 1 in the [overview](../index.md#open-decisions).
 
 ## API reference
@@ -194,19 +199,44 @@ is open decision 1 in the [overview](../index.md#open-decisions).
 
 ```go
 type Workload interface {
-    Discover(ctx context.Context) (Group, error)
+    Discover(ctx context.Context) (Discovery, error)
     Reset(ctx context.Context, pods []PodRef) error
     ResetAll(ctx context.Context, pods []PodRef) error
     Release(ctx context.Context, pods []PodRef) error
     SetActivePorts(ctx context.Context, pod PodRef, ports []int) error
+}
+
+// GroupOptions is what a plugin needs to find one target: the namespace it lives in and the labels it carries.
+type GroupOptions struct {
+    Namespace string
+    Selector  labels.Selector
+}
+
+// Target is the workload object a set enrols.
+type Target struct {
+    Name string
+    UID  string
+}
+
+// Discovery is one read of the target: the object, and every replica it runs.
+type Discovery struct {
+    Target Target
+    Groups []Group
+}
+
+// Source is one object kind whose changes can matter to a set.
+type Source struct {
+    Object    client.Object
+    Predicate predicate.Predicate
 }
 ```
 
 ### Objects
 
 ```go
-// Group is the group as it is now.
+// Group is one replica as it is now.
 type Group struct {
+    Index           int32 // the replica's position in the target
     Pods            []Pod // every Pod, sorted by Index, including starting and terminating ones
     Recreating      bool
     RecreateStopped bool
@@ -238,6 +268,10 @@ type PodRef struct {
     UID  string
 }
 
-// ErrUnsupported means the workload cannot do this at all. Nothing was changed.
-var ErrUnsupported = errors.New("unsupported")
+var (
+    // ErrUnsupported means the workload cannot do this at all. Nothing was changed.
+    ErrUnsupported     = errors.New("unsupported")
+    ErrNoTarget        = errors.New("no workload object matches the selector")
+    ErrAmbiguousTarget = errors.New("several workload objects match the selector")
+)
 ```

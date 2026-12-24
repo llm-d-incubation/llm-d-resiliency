@@ -11,7 +11,7 @@ The EPP does the routing.
 
 Two signals cover the two kinds of unavailability:
 
-| Kind | Journal state | Routing signal |
+| Kind | Record state | Routing signal |
 |---|---|---|
 | temporarily unavailable: dead, unreachable or rebuilding | `Admitted` | the port stays active; the EPP filters the endpoint with its native health metric |
 | permanently unavailable | `Excluded` or `Rejected` | the port leaves the annotation; the EPP deletes the endpoint |
@@ -38,9 +38,9 @@ and prevents traffic from reaching a rank outside the group.
 | EPP | reads | the annotation, and each endpoint's `/metrics` |
 | Engine runtime | exposes | the per-rank native health metric |
 
-The controller does not call the EPP. It computes the ports from the journal and the engine's observation, and
-calls the workload after a poll that saves the record, when a Pod's ports differ from the annotation `Discover`
-reported. See [controller: every poll](controller.md#every-poll).
+The controller does not call the EPP. It computes the ports from the status record and the engine's
+observation, and calls the workload after a reconcile that saves the record, when a Pod's ports differ from the
+annotation `Discover` reported. See [controller: every reconcile](controller.md#every-reconcile).
 
 ## When it runs
 

@@ -12,7 +12,7 @@ import (
 
 // Recorder is telemetry. See docs/components/telemetry.md.
 type Recorder interface {
-	Stepped(record *Record, err error)
+	Reconciled(record *Record, err error)
 	PhaseChanged(from, to Phase, reason string)
 	IncidentOpened(incident *Incident)
 	ReconfigStarted(reconfig *engine.Reconfig, plan *engine.Plan)

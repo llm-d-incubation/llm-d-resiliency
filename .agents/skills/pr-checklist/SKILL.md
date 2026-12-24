@@ -21,9 +21,9 @@ gh api --paginate "repos/llm-d-incubation/llm-d-resiliency-operator/pulls/<pr>/r
 - The controller stays engine- and workload-neutral: `internal/controller/` imports no implementation and names
   no engine or workload.
 - Engine logic is in the engine package, workload logic in the workload package. The policy stays pure.
-- The safety rules hold: removal only of Terminal members, journal saved before acting, one reconfig in flight,
-  no action on a group IRO cannot see, workload calls by UID and repeatable.
-- A contract change (an interface or object in `internal/engine`, `internal/workload`, `internal/journal` or the
+- The safety rules hold: removal only of Terminal members, the record saved in the status before acting, one
+  reconfig in flight, no action on a group IRO cannot see, workload calls by UID and repeatable.
+- A contract change (an interface or object in `internal/engine`, `internal/workload`, `api/v1alpha1` or the
   controller) is called out in the description, and the matching `docs/components/` page is updated in the docs PR.
 
 ## 2. Tests

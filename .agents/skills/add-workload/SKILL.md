@@ -42,5 +42,5 @@ Pod that cannot be replaced alone, a sidecar restart that keeps `Identity`, an e
 
 ## Document it
 
-In the docs PR: a page `docs/components/workloads/<name>.md` (the workload, its journal storage, its RBAC). The
-general workload page stays workload-neutral.
+In the docs PR: a page `docs/components/workloads/<name>.md` (the workload, its selector and watch sources, its
+RBAC). The general workload page stays workload-neutral.

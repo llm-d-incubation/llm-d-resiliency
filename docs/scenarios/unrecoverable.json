@@ -44,7 +44,7 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Unrecoverable: no rank survives"},
-            {"to": "journal", "call": "Save(record)", "in": "phase recovering; incident opened"},
+            {"to": "status", "call": "Save(record)", "in": "phase recovering; incident opened"},
             {"to": "driver", "call": "Probe(observation)", "out": "no serving rank; no HTTP requests"}
           ],
           "internal": "Every rank reports status dead. The API servers and engine processes remain reachable (/health 200); status dead alone proves Terminal."
@@ -65,10 +65,10 @@
               ]
             },
             {"to": "policy", "call": "Plan(observation, admitted, candidates)", "out": "Unrecoverable: no rank survives"},
-            {"to": "journal", "call": "Save(record)", "in": "phase starting; saved Pods marked Removing; membership cleared"},
+            {"to": "status", "call": "Save(record)", "in": "phase starting; saved Pods marked Removing; membership cleared"},
             {"to": "workload", "call": "ResetAll(pods)", "in": "pod-0 (UID a1), pod-1 (UID b1), pod-2 (UID c1), pod-3 (UID d1); reason: unrecoverable", "out": "reset requested for the saved UIDs; the workload recreates the group asynchronously"}
           ],
-          "journal": "starting; membership cleared; saved Pods marked Removing",
+          "status": "starting; membership cleared; saved Pods marked Removing",
           "decision": "IRO saves the reset intent, then asks the workload to recreate the saved Pod UIDs."
         },
         {

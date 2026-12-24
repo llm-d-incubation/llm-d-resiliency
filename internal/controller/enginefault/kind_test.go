@@ -21,7 +21,7 @@ import (
 // kindRecorder keeps the reset reasons; telemetry imports this package, so the test cannot use it.
 type kindRecorder struct{ resetReasons []ResetReason }
 
-func (*kindRecorder) Stepped(*Record, error)                             {}
+func (*kindRecorder) Reconciled(*Record, error)                          {}
 func (*kindRecorder) PhaseChanged(Phase, Phase, string)                  {}
 func (*kindRecorder) IncidentOpened(*Incident)                           {}
 func (*kindRecorder) ReconfigStarted(*engine.Reconfig, *engine.Plan)     {}
@@ -53,8 +53,11 @@ func kindPods() []workload.Pod {
 	}
 }
 
-func (wl *kindWorkload) Discover(context.Context) (workload.Group, error) {
-	return workload.Group{Pods: slices.Clone(wl.pods)}, nil
+func (wl *kindWorkload) Discover(context.Context) (workload.Discovery, error) {
+	return workload.Discovery{
+		Target: workload.Target{Name: "kind", UID: "k1"},
+		Groups: []workload.Group{{Pods: slices.Clone(wl.pods)}},
+	}, nil
 }
 
 func (wl *kindWorkload) Reset(_ context.Context, pods []workload.PodRef) error {
@@ -95,6 +98,7 @@ type kindEngine struct {
 	verify        error
 	probes        int
 	applies       []engine.Reconfig
+	applyErr      error
 	verifies      int
 	verified      []engine.MemberID
 	progressCalls int
@@ -126,6 +130,9 @@ func (eng *kindEngine) Probe(context.Context, engine.Observation) error {
 //nolint:gocritic // The interface passes the reconfig by value.
 func (eng *kindEngine) Apply(_ context.Context, _ engine.Observation, reconfig engine.Reconfig) ([]engine.Acceptance, error) {
 	eng.applies = append(eng.applies, reconfig)
+	if eng.applyErr != nil {
+		return nil, eng.applyErr
+	}
 	acceptances := make([]engine.Acceptance, 0, len(reconfig.Participants))
 	for _, id := range reconfig.Participants {
 		acceptances = append(acceptances, engine.Acceptance{Member: id, Accepted: true})
@@ -165,19 +172,18 @@ func (eng *kindEngine) Progress(engine.Observation, engine.Reconfig) engine.Prog
 	return eng.progress
 }
 
-type kindJournal struct {
-	data    []byte
-	version string
+type kindStore struct {
+	record *Record
+	saves  int
 }
 
-//nolint:gocritic // The contract returns the record, its version and an error.
-func (store *kindJournal) Load(context.Context) ([]byte, string, error) {
-	return store.data, store.version, nil
+func (store *kindStore) Load(context.Context) (*Record, error) {
+	return store.record.Clone(), nil
 }
 
-func (store *kindJournal) Save(_ context.Context, data []byte, _ string) (string, error) {
-	store.data = data
-	return store.version, nil
+func (store *kindStore) Save(_ context.Context, record *Record) error {
+	store.record, store.saves = record.Clone(), store.saves+1
+	return nil
 }
 
 type kindClock struct{ at time.Time }
@@ -196,6 +202,8 @@ func kindConfig() Config {
 	config.DiagnosisTimeout = time.Hour
 	config.ApplyTimeout = 10 * time.Second
 	config.VerifyTimeout = 30 * time.Second
+	// One poll of confirmation, so a test reaches its reconfig with the steps it already takes.
+	config.ConfirmWindow = time.Second
 	config.UnseenTimeout = 0
 	return config
 }
@@ -204,7 +212,7 @@ type kindHarness struct {
 	t        *testing.T
 	wl       *kindWorkload
 	eng      *kindEngine
-	store    *kindJournal
+	store    *kindStore
 	clock    *kindClock
 	recorder *kindRecorder
 	fsm      *controller
@@ -214,7 +222,7 @@ type kindHarness struct {
 func newKindHarness(t *testing.T, data []byte) *kindHarness {
 	t.Helper()
 	harness := &kindHarness{
-		t: t, wl: &kindWorkload{pods: kindPods()}, eng: &kindEngine{}, store: &kindJournal{data: data},
+		t: t, wl: &kindWorkload{pods: kindPods()}, eng: &kindEngine{}, store: storeFrom(data),
 		clock: &kindClock{at: kindStart()}, recorder: &kindRecorder{}, config: kindConfig(),
 	}
 	fsm, err := load(t.Context(), harness.wl, harness.eng, harness.store,
@@ -226,21 +234,45 @@ func newKindHarness(t *testing.T, data []byte) *kindHarness {
 	return harness
 }
 
+// step reconciles once, with the observation the observer would have reported after reading the engine.
 func (harness *kindHarness) step() Record {
 	harness.t.Helper()
-	if err := harness.fsm.Step(harness.t.Context()); err != nil {
+	group := harness.group()
+	if err := harness.fsm.Reconcile(harness.t.Context(), group, harness.eng.Observe(harness.t.Context(), group.Pods)); err != nil {
 		harness.t.Fatalf("step: %v", err)
 	}
 	return harness.record()
 }
 
+// group is the replica the harness's workload reports.
+func (harness *kindHarness) group() *workload.Group {
+	harness.t.Helper()
+	discovery, err := harness.wl.Discover(harness.t.Context())
+	if err != nil || len(discovery.Groups) == 0 {
+		harness.t.Fatalf("discover: %v", err)
+	}
+	return &discovery.Groups[0]
+}
+
 func (harness *kindHarness) record() Record {
 	harness.t.Helper()
-	var record Record
-	if err := json.Unmarshal(harness.store.data, &record); err != nil {
-		harness.t.Fatal(err)
+	if harness.store.record == nil {
+		harness.t.Fatal("no record was saved")
 	}
-	return record
+	return *harness.store.record.Clone()
+}
+
+// storeFrom builds a store that holds the record in data.
+func storeFrom(data []byte) *kindStore {
+	store := &kindStore{}
+	if len(data) > 0 {
+		record := &Record{}
+		if err := json.Unmarshal(data, record); err != nil {
+			panic(err)
+		}
+		store.record = record
+	}
+	return store
 }
 
 // toReconfig serves, kills the second member, and returns the record with the removal in flight.
@@ -409,7 +441,7 @@ func TestVerifyFailureResetsAfterVerifyTimeout(t *testing.T) {
 	}
 }
 
-// takeoverRecord is the journal a leader leaves behind mid-reconfig. The saved record is the same whether the
+// takeoverRecord is the record a leader leaves behind mid-reconfig. The saved record is the same whether the
 // old leader died before or after Apply; only the members' own state tells the two apart.
 func takeoverRecord(t *testing.T, now time.Time, acceptances []engine.Acceptance) []byte {
 	t.Helper()
@@ -534,5 +566,124 @@ func TestNewLeaderWatchesConfirmedReconfig(t *testing.T) {
 				t.Fatalf("applies %v after the reconfig finished", harness.eng.applies)
 			}
 		})
+	}
+}
+
+func TestQuietReconcileDoesNotSave(t *testing.T) {
+	harness := newKindHarness(t, nil)
+	if record := harness.step(); record.Phase != Serving {
+		t.Fatalf("phase %s, want serving", record.Phase)
+	}
+	saves := harness.store.saves
+	harness.step()
+	if harness.store.saves != saves {
+		t.Fatalf("saves = %d, want %d: a reconcile that changes nothing writes nothing", harness.store.saves, saves)
+	}
+}
+
+func TestReconfigWaitsForTheConfirmWindow(t *testing.T) {
+	harness := newKindHarness(t, nil)
+	harness.config.ConfirmWindow = 2 * time.Second
+	harness.fsm.config.ConfirmWindow = 2 * time.Second
+	if record := harness.step(); record.Phase != Serving {
+		t.Fatalf("phase %s, want serving", record.Phase)
+	}
+	harness.eng.dead = true
+
+	// The fault shows on the first reconcile, which enters recovering and observes the plan for the first time.
+	harness.clock.advance(harness.config.PollInterval)
+	if record := harness.step(); record.Phase != Recovering {
+		t.Fatalf("phase %s, want recovering", record.Phase)
+	}
+	// The window runs from the first observation of the plan.
+	harness.clock.advance(harness.config.PollInterval)
+	harness.step()
+	if record := harness.record(); record.Reconfig != nil {
+		t.Fatal("reconfig sent after one poll, want the window to hold it back")
+	}
+	harness.clock.advance(harness.config.PollInterval)
+	harness.step()
+	if record := harness.record(); record.Reconfig == nil {
+		t.Fatal("no reconfig after the window, want it sent")
+	}
+}
+
+func TestAChangedPlanRestartsTheConfirmWindow(t *testing.T) {
+	harness := newKindHarness(t, nil)
+	harness.config.ConfirmWindow = 2 * time.Second
+	harness.fsm.config.ConfirmWindow = 2 * time.Second
+	plan := engine.Plan{Kind: engine.Change, Remove: []engine.MemberID{"m1@p1"}}
+	next := &Record{Phase: Recovering, Since: harness.clock.Now()}
+
+	if harness.fsm.confirmed(next, &plan, harness.clock.Now()) {
+		t.Fatal("the first observation confirmed the plan")
+	}
+	harness.clock.advance(2 * time.Second)
+	if !harness.fsm.confirmed(next, &plan, harness.clock.Now()) {
+		t.Fatal("the same plan after the window was not confirmed")
+	}
+
+	// Another member fails: the plan names it, so the window starts again.
+	other := engine.Plan{Kind: engine.Change, Remove: []engine.MemberID{"m1@p1", "m0@p0"}}
+	if harness.fsm.confirmed(next, &other, harness.clock.Now()) {
+		t.Fatal("a changed plan was confirmed at once")
+	}
+	if next.PlanSince != harness.clock.Now() {
+		t.Error("the window did not restart for the changed plan")
+	}
+}
+
+func TestApplyRetriesUpToMaxAttempts(t *testing.T) {
+	harness := newKindHarness(t, nil)
+	harness.fsm.config.MaxAttempts = 3
+	harness.eng.applyErr = errors.New("no room for another removal")
+
+	if _, err := harness.step(), error(nil); err != nil {
+		t.Fatal(err)
+	}
+	harness.eng.dead = true
+	for range 6 {
+		harness.clock.advance(harness.config.PollInterval)
+		harness.step()
+	}
+
+	if got := len(harness.eng.applies); got != 3 {
+		t.Fatalf("applies = %d, want one per attempt up to maxAttempts", got)
+	}
+	ids := map[string]bool{}
+	for _, apply := range harness.eng.applies {
+		ids[apply.ID] = true
+	}
+	if len(ids) != 1 {
+		t.Fatalf("reconfig IDs = %v, want every attempt to send the same request", ids)
+	}
+	record := harness.record()
+	if record.LastCall == nil || record.LastCall.Result != CallFailed || record.LastCall.Attempts != 3 {
+		t.Fatalf("last call = %+v, want it failed after three attempts", record.LastCall)
+	}
+}
+
+func TestApplyIsRetriedBeforeItFails(t *testing.T) {
+	harness := newKindHarness(t, nil)
+	harness.fsm.config.MaxAttempts = 3
+	harness.eng.applyErr = errors.New("temporarily unreachable")
+
+	if record := harness.step(); record.Phase != Serving {
+		t.Fatalf("phase %s, want serving", record.Phase)
+	}
+	harness.eng.dead = true
+	for range 3 {
+		harness.clock.advance(harness.config.PollInterval)
+		harness.step()
+	}
+	record := harness.record()
+	if record.LastCall == nil || record.LastCall.Result != CallRetry {
+		t.Fatalf("last call = %+v, want a retry in flight", record.LastCall)
+	}
+	if record.Reconfig == nil {
+		t.Fatal("no reconfig, want it still in flight while the attempts remain")
+	}
+	if record.Phase != Recovering {
+		t.Fatalf("phase %s, want recovering", record.Phase)
 	}
 }

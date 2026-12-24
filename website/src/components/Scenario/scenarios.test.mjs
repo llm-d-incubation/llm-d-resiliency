@@ -74,7 +74,7 @@ for (const file of readdirSync(new URL('../../../../docs/scenarios/', import.met
   if (!file.endsWith('.json')) continue;
   const data = JSON.parse(readFileSync(new URL(`../../../../docs/scenarios/${file}`, import.meta.url)));
   if (!data.engines) continue;
-  test(`${file}: calls respect driver boundaries and journal barriers`, () => {
+  test(`${file}: calls respect driver boundaries and status barriers`, () => {
     for (const step of frames(data.engines.vllm)) {
       for (const [index, call] of (step.calls || []).entries()) {
         if (call.requests) assert.equal(call.to, 'driver');
