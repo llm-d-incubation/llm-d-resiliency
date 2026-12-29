@@ -106,6 +106,7 @@ func (*Engine) Probe(context.Context, engine.Observation) error { return nil }
 //nolint:gocritic // The interface passes the reconfig by value.
 func (eng *Engine) Apply(
 	ctx context.Context, observation engine.Observation, reconfig engine.Reconfig,
+	beforeSend func(context.Context) error,
 ) ([]engine.Acceptance, error) {
 	if len(reconfig.Add) > 0 {
 		return nil, errors.New("vLLM cannot admit members")
@@ -146,6 +147,11 @@ func (eng *Engine) Apply(
 			return nil, err
 		}
 	}
+	if beforeSend != nil {
+		if err := beforeSend(ctx); err != nil {
+			return nil, err
+		}
+	}
 	acceptances := eng.send(ctx, found, reconfig, instruction, params)
 	if err := acceptedAll(acceptances, instruction); err != nil {
 		return acceptances, err
@@ -180,7 +186,7 @@ func (eng *Engine) pause(ctx context.Context, found ranks, reconfig engine.Recon
 				pingCtx, pingCancel := context.WithTimeout(ctx, eng.options.Timeout)
 				_, pingCode, pingErr := eng.call(pingCtx, http.MethodPost, r.Address, "/v1/completions", ping)
 				pingCancel()
-				if pingErr != nil && pingCode != http.StatusServiceUnavailable {
+				if pingErr != nil && pingCode != http.StatusServiceUnavailable && !isTimeout(pingErr) {
 					mu.Lock()
 					errs = append(errs, fmt.Errorf("pause %s: %w; completion: %w", id, err, pingErr))
 					mu.Unlock()
@@ -199,6 +205,14 @@ func (eng *Engine) pause(ctx context.Context, found ranks, reconfig engine.Recon
 	return errors.Join(errs...)
 }
 
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func (eng *Engine) waitUnhealthy(ctx context.Context, found ranks, participants []engine.MemberID) error {
 	waitCtx, cancel := context.WithTimeout(ctx, eng.options.PauseTimeout)
 	defer cancel()
@@ -215,7 +229,7 @@ func (eng *Engine) waitUnhealthy(ctx context.Context, found ranks, participants 
 			case r == nil || !r.Reached:
 				ready = false
 			case r.dead():
-				return fmt.Errorf("%s died while pausing", id)
+				return fmt.Errorf("%w: %s died while pausing", engine.ErrReplan, id)
 			case r.Status != "unhealthy":
 				ready = false
 			}

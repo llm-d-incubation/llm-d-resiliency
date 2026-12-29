@@ -30,6 +30,7 @@ import (
 type cluster struct {
 	mu       sync.Mutex
 	refault  bool
+	onPause  func(rank int)
 	ranks    []*fakeRank
 	dead     map[int]bool
 	received map[string]map[int]map[string]any
@@ -51,6 +52,9 @@ func (sim *cluster) apply(fake *fakeRank, payload map[string]any) {
 	sim.applies = append(sim.applies, fmt.Sprintf("%s:%v:dp%d", id, payload["instruction"], fake.rank))
 	if payload["instruction"] == "pause" {
 		// The fake rank reports unhealthy with FaultTolerancePause after this hook.
+		if sim.onPause != nil {
+			sim.onPause(fake.rank)
+		}
 		return
 	}
 	current := fake.get()
@@ -299,6 +303,33 @@ func (run *flow) recoveringRecord(dead int) enginefault.Record {
 	return record
 }
 
+func TestFlowNewLeaderVerifiesSentChange(t *testing.T) {
+	t.Parallel()
+	run := newFlow(t)
+	run.fleet.ranks[3].set("dead", nil)
+	resuming := run.recoveringRecord(3)
+	resuming.InstructionSent = true
+	run.saveRecord(&resuming)
+	run.restart()
+
+	if err := run.fsm.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	record := run.store.record(t)
+	if record.Phase != enginefault.Serving || record.Reconfig != nil || record.Verifying != nil {
+		t.Fatalf("new leader did not verify the sent change: %+v", record)
+	}
+	if len(run.sim.applies) != 0 {
+		t.Fatalf("new leader sent the change again: %v", run.sim.applies)
+	}
+	if run.wl.resetAll != 0 {
+		t.Fatalf("group resets %d", run.wl.resetAll)
+	}
+	if state := record.Members["dp3@id3"]; state != enginefault.Excluded && state != enginefault.Rejected {
+		t.Fatalf("removed member state %s", state)
+	}
+}
+
 func served(record *enginefault.Record) bool {
 	return record.Phase == enginefault.Serving && record.Reconfig == nil && len(record.Verifying) == 0 && record.Incident == nil
 }
@@ -515,23 +546,61 @@ func TestFlowIdleMemberDies(t *testing.T) {
 	}
 }
 
+func TestFlowRankDiesWhilePausingRemovesBoth(t *testing.T) {
+	t.Parallel()
+	run := newFlow(t)
+	run.fleet.ranks[3].set("dead", nil)
+	run.fleet.ranks[0].unhealthy()
+	run.sim.onPause = func(rank int) {
+		if rank == 1 {
+			run.fleet.ranks[0].set("dead", nil)
+		}
+	}
+	run.until("both dead ranks removed", func(record enginefault.Record) bool {
+		return record.Phase == enginefault.Serving && record.Reconfig == nil &&
+			record.Members["dp0@id0"] == enginefault.Rejected &&
+			record.Members["dp3@id3"] == enginefault.Rejected
+	})
+	if run.wl.resetAll != 0 {
+		t.Fatalf("group resets %d", run.wl.resetAll)
+	}
+	found := false
+	for _, sent := range run.sim.received {
+		for _, payload := range sent {
+			removed := removedRanks(payload)
+			if removed[0] && removed[3] && len(removed) == 2 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no scale_down removed both ranks: applies %v, received %v", run.sim.applies, run.sim.received)
+	}
+}
+
 func TestFlowNewLeaderResumesPausedChange(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name   string
-		paused []int
-		pauses int
+		name      string
+		paused    []int
+		faultInfo string
+		pauses    int
 	}{
 		{name: "zero pauses", pauses: 3},
 		{name: "partial pause", paused: []int{0}, pauses: 2},
 		{name: "all pauses", paused: []int{0, 1, 2}, pauses: 0},
+		{name: "all unhealthy after collective timeout", paused: []int{0, 1, 2}, faultInfo: "RuntimeError", pauses: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			run := newFlow(t)
 			run.fleet.ranks[3].set("dead", nil)
+			faultInfo := test.faultInfo
+			if faultInfo == "" {
+				faultInfo = "FaultTolerancePause"
+			}
 			for _, rank := range test.paused {
-				run.fleet.ranks[rank].set("unhealthy", map[string]any{"fault_info": "FaultTolerancePause"})
+				run.fleet.ranks[rank].set("unhealthy", map[string]any{"fault_info": faultInfo})
 			}
 			resuming := run.recoveringRecord(3)
 			run.saveRecord(&resuming)

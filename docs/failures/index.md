@@ -26,7 +26,7 @@ A fault always comes first: capacity work waits until the group serves again.
 | [Several members die at once](several-members-die.md) | several members terminal at once | serving with fewer members; full again if the engine can grow |
 | [Another member dies after a shrink](another-member-dies.md) | a new terminal member while others are already excluded | serving with fewer members; full again if the engine can grow |
 | [A transient fault](transient-fault.md) | every member paused, none terminal | the same members, serving |
-| [A member hangs](member-hangs.md) | some members report unhealthy while a stuck member still reports healthy | the same members, serving |
+| [A member hangs](member-hangs.md) | some members report unhealthy while a stuck member still reports healthy | the same members, serving when all report unhealthy within the pause timeout; a new group otherwise |
 | [A member cannot be read](member-unreadable.md) | an unknown member next to readable ones | a new group |
 
 ### Pods

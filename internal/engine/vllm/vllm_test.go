@@ -26,20 +26,22 @@ import (
 )
 
 type fakeRank struct {
-	mu           sync.Mutex
-	rank         int
-	status       map[string]any
-	health       int
-	text         string
-	tokens       int
-	applied      []map[string]any
-	prompts      int
-	pauses       int
-	instructions int
-	noPause      bool
-	pauseCode    int
-	down         bool
-	onApply      func(*fakeRank, map[string]any)
+	mu              sync.Mutex
+	rank            int
+	status          map[string]any
+	health          int
+	text            string
+	tokens          int
+	applied         []map[string]any
+	prompts         int
+	pauses          int
+	instructions    int
+	noPause         bool
+	pauseCode       int
+	down            bool
+	blockCompletion time.Duration
+	unhealthyAfter  bool
+	onApply         func(*fakeRank, map[string]any)
 }
 
 func (fake *fakeRank) get() map[string]any {
@@ -89,6 +91,10 @@ func (fake *fakeRank) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		fake.apply(writer, request)
 		return
 	}
+	if request.URL.Path == "/v1/completions" {
+		fake.complete(writer, request)
+		return
+	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	switch request.URL.Path {
@@ -96,15 +102,37 @@ func (fake *fakeRank) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		reply(writer, map[string]any{"schema_version": 1, "total_engines": 1, "engines": []any{fake.status}})
 	case "/health":
 		writer.WriteHeader(fake.health)
-	case "/v1/completions":
-		fake.prompts++
-		reply(writer, map[string]any{
-			"choices": []any{map[string]any{"text": fake.text}},
-			"usage":   map[string]any{"completion_tokens": fake.tokens},
-		})
 	default:
 		writer.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (fake *fakeRank) complete(writer http.ResponseWriter, request *http.Request) {
+	fake.mu.Lock()
+	fake.prompts++
+	block := fake.blockCompletion
+	unhealthy := fake.unhealthyAfter
+	text, tokens := fake.text, fake.tokens
+	fake.mu.Unlock()
+	if block > 0 {
+		timer := time.NewTimer(block)
+		defer timer.Stop()
+		select {
+		case <-request.Context().Done():
+			if unhealthy {
+				fake.unhealthy()
+			}
+			return
+		case <-timer.C:
+			if unhealthy {
+				fake.unhealthy()
+			}
+		}
+	}
+	reply(writer, map[string]any{
+		"choices": []any{map[string]any{"text": text}},
+		"usage":   map[string]any{"completion_tokens": tokens},
+	})
 }
 
 func (fake *fakeRank) apply(writer http.ResponseWriter, request *http.Request) {
@@ -461,7 +489,7 @@ func TestApply(t *testing.T) {
 		test.ranks[0].unhealthy()
 		test.ranks[2].unhealthy()
 		test.ranks[3].unhealthy()
-		acceptances, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp1@id1"), reconfig)
+		acceptances, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp1@id1"), reconfig, nil)
 		if err != nil || len(acceptances) != 3 || len(test.ranks[1].applied) != 0 {
 			t.Fatalf("acceptances %+v, err %v", acceptances, err)
 		}
@@ -478,7 +506,7 @@ func TestApply(t *testing.T) {
 		reconfig := engine.Reconfig{ID: "r2", Participants: ids("dp2@id2", "dp1@id1"), Remove: ids("dp3@id3", "dp0@id0")}
 		test.ranks[1].unhealthy()
 		test.ranks[2].unhealthy()
-		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp3@id3", "dp0@id0"), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp3@id3", "dp0@id0"), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		found := params(t, test.ranks[2].applied[0])
@@ -496,7 +524,7 @@ func TestApply(t *testing.T) {
 		obs := test.eng.Observe(t.Context(), test.pods[:3])
 		obs.Members = append(obs.Members, lost(&test.pods[3], "dp3"))
 		reconfig := engine.Reconfig{ID: "r6", Participants: ids("dp0@id0", "dp1@id1", "dp2@id2"), Remove: ids("dp3@id3")}
-		if _, err := test.eng.Apply(t.Context(), obs, reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), obs, reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, rank := range test.ranks[:3] {
@@ -515,7 +543,7 @@ func TestApply(t *testing.T) {
 		obs := test.eng.Observe(t.Context(), test.pods[1:])
 		obs.Members = append(obs.Members, lost(&test.pods[0], "dp0"))
 		reconfig := engine.Reconfig{ID: "r7", Participants: ids("dp1@id1", "dp2@id2", "dp3@id3"), Remove: ids("dp0@id0")}
-		if _, err := test.eng.Apply(t.Context(), obs, reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), obs, reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		if found := params(t, test.ranks[1].applied[0]); found["dp_master_ip"] != "10.0.0.2" || found["dp_store_port"] != 29601.0 {
@@ -530,7 +558,7 @@ func TestApply(t *testing.T) {
 		t.Run(name+" is refused before sending", func(t *testing.T) {
 			t.Parallel()
 			test := newFleet(t, 3, 1)
-			if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp1@id1"), reconfig); err == nil {
+			if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp1@id1"), reconfig, nil); err == nil {
 				t.Fatal("Apply sent a reconfig it should refuse")
 			}
 			for _, rank := range test.ranks {
@@ -546,7 +574,8 @@ func TestApply(t *testing.T) {
 		test.ranks[1].down = true
 		obs := test.observe(t)
 		test.ranks[1].down = false
-		if _, err := test.eng.Apply(t.Context(), obs, engine.Reconfig{ID: "r11", Participants: ids("dp0@id0", "dp1@id1")}); err == nil {
+		reconfig := engine.Reconfig{ID: "r11", Participants: ids("dp0@id0", "dp1@id1")}
+		if _, err := test.eng.Apply(t.Context(), obs, reconfig, nil); err == nil {
 			t.Fatal("Apply sent to a rank it could not read")
 		}
 		if len(test.ranks[0].applied) != 0 {
@@ -560,11 +589,11 @@ func TestApply(t *testing.T) {
 			rank.unhealthy()
 		}
 		first := engine.Reconfig{ID: "r12", Participants: ids("dp1@id0", "dp2@id0", "dp3@id0"), Remove: ids("dp0@id0")}
-		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp0@id0"), first); err != nil {
+		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp0@id0"), first, nil); err != nil {
 			t.Fatal(err)
 		}
 		second := engine.Reconfig{ID: "r13", Participants: ids("dp2@id0", "dp3@id0"), Remove: ids("dp1@id0")}
-		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp0@id0", "dp1@id0"), second); err != nil {
+		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp0@id0", "dp1@id0"), second, nil); err != nil {
 			t.Fatal(err)
 		}
 		before, after := params(t, test.ranks[1].applied[0]), params(t, test.ranks[2].applied[1])
@@ -578,7 +607,7 @@ func TestApply(t *testing.T) {
 		test.ranks[0].unhealthy()
 		test.ranks[1].unhealthy()
 		reconfig := engine.Reconfig{ID: "r3", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		if payload := test.ranks[1].applied[0]; payload["instruction"] != "retry" || len(params(t, payload)) != 0 {
@@ -589,7 +618,7 @@ func TestApply(t *testing.T) {
 		t.Parallel()
 		test := newFleet(t, 3, 1)
 		reconfig := engine.Reconfig{ID: "p1", Participants: ids("dp0@id0", "dp2@id2"), Remove: ids("dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp1@id1"), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), terminal(test.observe(t), "dp1@id1"), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, index := range []int{0, 2} {
@@ -611,7 +640,7 @@ func TestApply(t *testing.T) {
 		test := newFleet(t, 2, 1)
 		test.ranks[0].unhealthy()
 		reconfig := engine.Reconfig{ID: "p2", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		if test.ranks[0].pauses != 0 || test.ranks[0].instructions != 1 {
@@ -635,7 +664,7 @@ func TestApply(t *testing.T) {
 			}
 		}
 		reconfig := engine.Reconfig{ID: "p3", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		for index, rank := range test.ranks {
@@ -643,6 +672,62 @@ func TestApply(t *testing.T) {
 				rank.applied[0]["instruction"] != "pause" || rank.applied[1]["instruction"] != "retry" {
 				t.Fatalf("rank %d pauses %d prompts %d instructions %d applied %v",
 					index, rank.pauses, rank.prompts, rank.instructions, rank.applied)
+			}
+		}
+	})
+	t.Run("a completion timeout lets waitUnhealthy decide", func(t *testing.T) {
+		t.Parallel()
+		test := newFleet(t, 2, 1)
+		test.eng.options.Timeout = 100 * time.Millisecond
+		test.eng.options.PauseTimeout = time.Second
+		for _, rank := range test.ranks {
+			rank.noPause = true
+			rank.blockCompletion = 500 * time.Millisecond
+			rank.unhealthyAfter = true
+		}
+		reconfig := engine.Reconfig{ID: "p8", Participants: ids("dp0@id0", "dp1@id1")}
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
+			t.Fatal(err)
+		}
+		for index, rank := range test.ranks {
+			if rank.pauses != 1 || rank.prompts != 1 || rank.instructions != 1 ||
+				rank.applied[0]["instruction"] != "pause" || rank.applied[1]["instruction"] != "retry" {
+				t.Fatalf("rank %d pauses %d prompts %d instructions %d applied %v",
+					index, rank.pauses, rank.prompts, rank.instructions, rank.applied)
+			}
+		}
+	})
+
+	t.Run("beforeSend runs before the instruction and stops it on error", func(t *testing.T) {
+		t.Parallel()
+		test := newFleet(t, 2, 1)
+		test.ranks[0].unhealthy()
+		reconfig := engine.Reconfig{ID: "p9", Participants: ids("dp0@id0", "dp1@id1")}
+		calls := 0
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, func(context.Context) error {
+			calls++
+			if test.ranks[1].instructions != 0 {
+				t.Errorf("instruction was sent before beforeSend")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 || test.ranks[1].instructions != 1 {
+			t.Fatalf("beforeSend calls %d, instructions %d", calls, test.ranks[1].instructions)
+		}
+
+		test = newFleet(t, 2, 1)
+		test.ranks[0].unhealthy()
+		boom := errors.New("marker save failed")
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, func(context.Context) error {
+			return boom
+		}); !errors.Is(err, boom) {
+			t.Fatalf("err %v, want %v", err, boom)
+		}
+		for index, rank := range test.ranks {
+			if rank.instructions != 0 {
+				t.Fatalf("rank %d got %v after a beforeSend error", index, rank.applied)
 			}
 		}
 	})
@@ -654,7 +739,7 @@ func TestApply(t *testing.T) {
 		}
 		resumed := &Engine{options: test.eng.options, client: test.eng.client}
 		reconfig := engine.Reconfig{ID: "p4", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := resumed.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+		if _, err := resumed.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		for index, rank := range test.ranks {
@@ -669,13 +754,13 @@ func TestApply(t *testing.T) {
 		test.ranks[0].unhealthy()
 		test.ranks[1].unhealthy()
 		reconfig := engine.Reconfig{ID: "p5", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, rank := range test.ranks {
 			rank.set("unhealthy", map[string]any{"ft_state": "recovering", "last_ft_request_id": "p5"})
 		}
-		acceptances, err := test.eng.Apply(t.Context(), test.observe(t), reconfig)
+		acceptances, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil)
 		if err != nil || len(acceptances) != 2 {
 			t.Fatalf("acceptances %+v, err %v", acceptances, err)
 		}
@@ -690,13 +775,31 @@ func TestApply(t *testing.T) {
 		test := newFleet(t, 2, 1)
 		test.ranks[0].set("unhealthy", map[string]any{"ft_state": "recovering", "last_ft_request_id": "partial"})
 		reconfig := engine.Reconfig{ID: "partial", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err != nil {
 			t.Fatal(err)
 		}
 		for index, rank := range test.ranks {
 			if rank.instructions != 1 {
 				t.Fatalf("rank %d did not get the instruction: %v", index, rank.applied)
 			}
+		}
+	})
+	t.Run("a participant dying during the pause asks for a replan", func(t *testing.T) {
+		t.Parallel()
+		test := newFleet(t, 2, 1)
+		test.ranks[0].unhealthy()
+		test.ranks[1].onApply = func(fake *fakeRank, payload map[string]any) {
+			if payload["instruction"] == "pause" {
+				test.ranks[0].set("dead", nil)
+			}
+		}
+		reconfig := engine.Reconfig{ID: "p10", Participants: ids("dp0@id0", "dp1@id1")}
+		_, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil)
+		if !errors.Is(err, engine.ErrReplan) {
+			t.Fatalf("err %v, want ErrReplan", err)
+		}
+		if test.ranks[1].instructions != 0 {
+			t.Fatalf("rank 1 got %v after a participant died", test.ranks[1].applied)
 		}
 	})
 	t.Run("a rejected pause fails the stage", func(t *testing.T) {
@@ -706,7 +809,7 @@ func TestApply(t *testing.T) {
 			rank.pauseCode = http.StatusInternalServerError
 		}
 		reconfig := engine.Reconfig{ID: "p6", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err == nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err == nil {
 			t.Fatal("Apply sent the instruction after a failed pause")
 		}
 		for index, rank := range test.ranks {
@@ -723,7 +826,7 @@ func TestApply(t *testing.T) {
 			rank.noPause = true
 		}
 		reconfig := engine.Reconfig{ID: "p7", Participants: ids("dp0@id0", "dp1@id1")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err == nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err == nil {
 			t.Fatal("Apply sent the instruction while the ranks were healthy")
 		}
 		for index, rank := range test.ranks {
@@ -740,7 +843,7 @@ func TestApply(t *testing.T) {
 		test.ranks[1].unhealthy()
 		obs := test.observe(t)
 		test.ranks[1].down = true
-		acceptances, err := test.eng.Apply(t.Context(), obs, engine.Reconfig{ID: "r4", Participants: ids("dp0@id0", "dp1@id1")})
+		acceptances, err := test.eng.Apply(t.Context(), obs, engine.Reconfig{ID: "r4", Participants: ids("dp0@id0", "dp1@id1")}, nil)
 		if err == nil || !acceptances[0].Accepted || acceptances[1].Accepted {
 			t.Fatalf("acceptances %+v, err %v", acceptances, err)
 		}
@@ -749,7 +852,7 @@ func TestApply(t *testing.T) {
 		t.Parallel()
 		test := newFleet(t, 2, 1)
 		reconfig := engine.Reconfig{ID: "r5", Participants: ids("dp0@id0"), Add: ids("dp1@id9")}
-		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err == nil {
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig, nil); err == nil {
 			t.Fatal("vLLM cannot add members")
 		}
 	})
@@ -801,6 +904,31 @@ func TestOptions(t *testing.T) {
 	}).New()
 	if err != nil || eng.Capabilities().Grow {
 		t.Fatalf("engine %v, err %v", eng, err)
+	}
+}
+
+func TestValidateApplyTimeout(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		pause, apply time.Duration
+		wantErr      bool
+	}{
+		{"shorter", 60 * time.Second, 90 * time.Second, false},
+		{"equal", 60 * time.Second, 60 * time.Second, true},
+		{"longer", 90 * time.Second, 60 * time.Second, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			err := (&Options{PauseTimeout: test.pause}).ValidateApplyTimeout(test.apply)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("err %v, wantErr %v", err, test.wantErr)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "--vllm-pause-timeout") ||
+				!strings.Contains(err.Error(), "--ft-apply-timeout")) {
+				t.Fatalf("err %q does not name both flags", err)
+			}
+		})
 	}
 }
 
@@ -857,7 +985,8 @@ func TestAuthenticatedHTTPS(t *testing.T) {
 	if err := driver.Probe(t.Context(), observation); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := driver.Apply(t.Context(), observation, engine.Reconfig{ID: "secure", Participants: ids("dp0@id0")}); err != nil {
+	reconfig := engine.Reconfig{ID: "secure", Participants: ids("dp0@id0")}
+	if _, err := driver.Apply(t.Context(), observation, reconfig, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.Verify(t.Context(), observation, ids("dp0@id0")); err != nil {

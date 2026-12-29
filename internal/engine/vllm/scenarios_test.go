@@ -203,7 +203,7 @@ func checkExampleCall(t *testing.T, test *fleet, obs *engine.Observation, admitt
 		if !slices.Equal(plan.Participants, reconfig.Participants) || !slices.Equal(plan.Remove, reconfig.Remove) {
 			t.Errorf("displayed reconfig %+v differs from policy plan %+v", reconfig, plan)
 		}
-		if _, err := test.eng.Apply(t.Context(), *obs, *reconfig); err != nil {
+		if _, err := test.eng.Apply(t.Context(), *obs, *reconfig, nil); err != nil {
 			t.Errorf("displayed accepted Apply: %v", err)
 		}
 	case strings.HasPrefix(call.Call, "Progress"):

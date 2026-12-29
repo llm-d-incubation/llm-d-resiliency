@@ -2,8 +2,9 @@
 
 How vLLM implements the [engine contract](index.md), on top of the vLLM fault tolerance API
 from [vllm-project/vllm#46370](https://github.com/vllm-project/vllm/pull/46370). The driver also uses the
-`pause` instruction from [vllm-project/vllm#65200](https://github.com/vllm-project/vllm/pull/65200) when the
-engine supports it; a build without `pause` falls back to a completion. Code: `internal/engine/vllm`.
+`pause` instruction from [vllm-project/vllm#65200](https://github.com/vllm-project/vllm/pull/65200), merged
+as `31e1946`, when the engine supports it; a build without `pause` falls back to a completion. Code:
+`internal/engine/vllm`.
 
 ## What vLLM gives
 
@@ -43,7 +44,7 @@ Rules that shape the driver:
 | `Terminal` | status `dead`, or `/health` 503 |
 | `Unknown` | the API does not answer, or answers for another rank. If IRO can read no admitted rank, it waits with its deadlines paused and resets the group after `--ft-unseen-timeout`; if it can read some, the unknown ranks are a fault. |
 | `Probe` | no HTTP requests; the change pauses the healthy ranks |
-| `Apply` | stage one sends `pause` to each serving participant, or a one-token completion when the build answers `pause` with 400. Stage two waits, up to `--vllm-pause-timeout`, for every participant to report `unhealthy`, then sends `retry` when nothing is removed or `scale_down` with `removed_dp_ranks`; `request_id` is the reconfig ID. Refused before anything is sent when a participant cannot be reached or a removed rank is not terminal in the observation. A lost rank needs no address: its number comes from its name. |
+| `Apply` | stage one sends `pause` to each serving participant, or a one-token completion when the build answers `pause` with 400. Stage two waits, up to `--vllm-pause-timeout`, for every participant to report `unhealthy`, then calls `beforeSend` and sends `retry` when nothing is removed or `scale_down` with `removed_dp_ranks`; `request_id` is the reconfig ID. Refused before anything is sent when a participant cannot be reached or a removed rank is not terminal in the observation. A lost rank needs no address: its number comes from its name. If a participant dies while waiting for the pause, `Apply` returns `ErrReplan` so the controller drops the reconfig and plans again; the new dead rank can then be removed with the first. |
 | Store host | when the reconfig removes the lowest alive rank: `dp_master_ip` of the lowest participant and `--vllm-store-port` plus its rank, so a second move inside one Pod does not reuse the port the previous host still holds. Ports from `--vllm-store-port` up to it plus the group size must be free. |
 | `Verify` | an 8-token completion on each member; the error names every rank that failed |
 | `Grow` | no: the fault tolerance API cannot add ranks |
@@ -73,14 +74,15 @@ does not complete within `--vllm-pause-timeout`, the driver fails the reconfig a
 | a participant is terminal | `Failed`, scope `Group` |
 | `ft_state` is `failed` for this reconfig | `Failed`, scope `Group` |
 | a participant runs another `request_id` | `Failed`, scope `Group` |
-| every participant is `unhealthy` after the pause, or the pause is incomplete, with no instruction `request_id` | `NotStarted`: the controller resends the same reconfig, and `Apply` pauses any healthy participants and sends the instruction |
-| a participant is `unhealthy` with no `request_id` and no pause fault: it finished the reconfig and faulted after it, or never got it | `Failed`, scope `Group` |
-| every participant serving | `Succeeded`; the controller acts on it only when an acceptance was saved |
+| every participant is `unhealthy` after the pause, or the pause is incomplete, with no instruction `request_id` | `NotStarted`: the controller resends the same reconfig when no acceptance was saved, and resets the group when one was saved; `Apply` pauses any healthy participants and sends the instruction |
+| a participant is `unhealthy` with no `request_id` and no pause fault: it finished the reconfig and faulted after it, or never got it | `Failed`, scope `Group`: the controller resets the group when an acceptance was saved, and resends the same reconfig when none was saved |
+| every participant serving | `Succeeded`; the controller acts on it when an acceptance or the send marker was saved |
 | otherwise | `Running` |
 
-A new leader that finds participants serving but saved no acceptance resends the reconfig. `Apply` pauses any
-healthy participants and sends the instruction. The same path resumes after no pause, a partial pause, or every
-participant already paused.
+A new leader that finds participants serving and saved the send marker verifies the change instead of sending
+it again. Without the marker it resends the reconfig: `Apply` pauses any healthy participants and sends the
+instruction. The same path resumes after no pause, a partial pause, or every participant already paused; a
+resend skips pause for participants that are already unhealthy.
 
 ## Flags
 
@@ -93,7 +95,7 @@ participant already paused.
 | `--vllm-ranks-per-pod` | 1 |
 | `--vllm-store-port` | 29600 |
 | `--vllm-timeout` | 5s per status, health or apply request |
-| `--vllm-pause-timeout` | 60s to wait for paused ranks to report `unhealthy` |
+| `--vllm-pause-timeout` | 60s to wait for paused ranks to report `unhealthy`; must be shorter than `--ft-apply-timeout` |
 
 ## Deploying vLLM for IRO
 
@@ -120,11 +122,13 @@ The server certificate must cover the Pod IP used by IRO.
   endpoint for `healthy`. The EPP integration reads `vllm:engine_healthy` and the Pod's active ports instead;
   see [routing](../routing.md).
 - `engine_recovery_timeout_sec` must leave room for detection plus IRO's diagnosis deadline, and for the
-  pause, the reconfig and IRO's apply deadline. Keep `--vllm-pause-timeout` and `--ft-apply-timeout` below it.
+  pause, the reconfig and IRO's apply deadline. Keep `--vllm-pause-timeout` and `--ft-apply-timeout` below it,
+  and `--vllm-pause-timeout` shorter than `--ft-apply-timeout`; IRO rejects startup otherwise.
 - The EPP integration needs `vllm:engine_healthy` on each per-rank API server (vLLM PR #55915). The pinned
   e2e image does not expose it, and the EPP fails closed without it. See [routing](../routing.md).
-- The `pause` stage needs a vLLM build with vllm-project/vllm#65200. A build without it answers `pause`
-  with HTTP 400; the driver then sends the one-token completion to force detection.
+- The `pause` stage is in vLLM commit `31e1946` (vllm-project/vllm#65200). A build without it answers `pause`
+  with HTTP 400; the driver then sends the one-token completion to force detection. A completion that times
+  out, or returns 503, leaves the next stage to wait for `unhealthy`; other completion errors fail the stage.
 - `scale_down` needs EPLB with redundant experts and an all2all backend with timeouts
   (`nixl_ep` or `deepep_low_latency`).
 - Size the redundant experts for the ranks you want to lose in place: the survivors' slots must hold every

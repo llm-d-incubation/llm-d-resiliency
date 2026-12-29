@@ -44,6 +44,14 @@ func (options *Options) BindFlags(flags *flag.FlagSet) {
 		"longest time to wait for paused ranks to report unhealthy")
 }
 
+func (options *Options) ValidateApplyTimeout(applyTimeout time.Duration) error {
+	if options.PauseTimeout >= applyTimeout {
+		return fmt.Errorf("--vllm-pause-timeout (%s) must be shorter than --ft-apply-timeout (%s)",
+			options.PauseTimeout, applyTimeout)
+	}
+	return nil
+}
+
 func (options *Options) New() (engine.Engine, error) {
 	if options.RanksPerPod < 1 || options.Timeout <= 0 || options.PauseTimeout <= 0 ||
 		!validPort(options.APIPort) || !validPort(options.StorePort) {
