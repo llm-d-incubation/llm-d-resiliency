@@ -102,6 +102,45 @@ func (kube *Kube) Pod(ctx context.Context, namespace, name string) (*corev1.Pod,
 	return pod, nil
 }
 
+// DeletePod removes the named Pod. The workload controller recreates it.
+func (kube *Kube) DeletePod(ctx context.Context, namespace, name string) error {
+	err := kube.client.CoreV1().Pods(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("delete pod %s/%s: %w", namespace, name, err)
+	}
+	return nil
+}
+
+// CheckSecret verifies the named Secret exists in the namespace.
+func (kube *Kube) CheckSecret(ctx context.Context, namespace, name string) error {
+	_, err := kube.client.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("secret %s/%s not found", namespace, name)
+	}
+	if err != nil {
+		return fmt.Errorf("read secret %s/%s: %w", namespace, name, err)
+	}
+	return nil
+}
+
+// CheckPVC verifies the named PersistentVolumeClaim exists and is Bound.
+func (kube *Kube) CheckPVC(ctx context.Context, namespace, name string) error {
+	claim, err := kube.client.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("persistentvolumeclaim %s/%s not found", namespace, name)
+	}
+	if err != nil {
+		return fmt.Errorf("read persistentvolumeclaim %s/%s: %w", namespace, name, err)
+	}
+	if claim.Status.Phase != corev1.ClaimBound {
+		return fmt.Errorf("persistentvolumeclaim %s/%s is %s, want Bound", namespace, name, claim.Status.Phase)
+	}
+	return nil
+}
+
 // ConfigMap returns the named ConfigMap.
 func (kube *Kube) ConfigMap(ctx context.Context, namespace, name string) (*corev1.ConfigMap, error) {
 	configMap, err := kube.client.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})

@@ -18,5 +18,6 @@ run_e2e() {
   export E2E_KEEP_CLUSTER_ON_FAILURE="${E2E_KEEP_CLUSTER_ON_FAILURE:-false}"
   local focus="${E2E_FOCUS:-.}"
   local timeout="${E2E_TIMEOUT:-45m}"
-  go test -tags=e2e ./test/e2e/... -count=1 -timeout "$timeout" -run "$focus" -v
+  go test -tags=e2e ./test/e2e -count=1 -timeout "$timeout" -run TestE2E -v \
+    -args -ginkgo.focus="$focus" -ginkgo.no-color
 }

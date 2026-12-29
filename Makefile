@@ -40,7 +40,7 @@ lint: lint-go lint-python ## Run all linters
 
 .PHONY: lint-go
 lint-go: ## Run Go linter (golangci-lint v2)
-	golangci-lint run
+	golangci-lint run --build-tags=e2e
 
 .PHONY: lint-python
 lint-python: ## Run Python linter (ruff) — skipped if no Python files found
@@ -101,7 +101,7 @@ test-e2e: ## Run the e2e scenarios against an existing cluster (KUBE_CONTEXT)
 	./test/scripts/test-e2e.sh
 
 .PHONY: test-e2e-focus
-test-e2e-focus: ## Run one e2e scenario (E2E_FOCUS=TestMemberDies)
+test-e2e-focus: ## Run one e2e scenario (E2E_FOCUS=transient)
 	E2E_FOCUS=$(E2E_FOCUS) ./test/scripts/test-e2e.sh
 
 ##@ CI Helpers
@@ -109,7 +109,7 @@ test-e2e-focus: ## Run one e2e scenario (E2E_FOCUS=TestMemberDies)
 .PHONY: ci-lint
 ci-lint: ## CI: install and run golangci-lint
 	@which golangci-lint > /dev/null 2>&1 || go install github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
-	golangci-lint run
+	golangci-lint run --build-tags=e2e
 
 .PHONY: clean
 clean: ## Remove build artifacts

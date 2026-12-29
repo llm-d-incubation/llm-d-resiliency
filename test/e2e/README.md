@@ -10,23 +10,27 @@ The layout follows llm-d-router's `test/e2e`:
 test/e2e/
   harness/          config, cluster access, journal, rank status, traffic, faults, cleanup
   artifacts/base/   LWS and IRO manifests, rendered with an allowlist
-  member_dies_test.go
-  transient_fault_test.go
+  e2e_suite_test.go
+  fault_scenarios_test.go  ordered Ginkgo container
+  member_dies_test.go      scenario body
+  transient_fault_test.go  scenario body
 test/scripts/
   test-e2e.sh, e2e-common.sh
 ```
 
-The scenario files use Go's `testing` and a shared `harness` package. Ginkgo is
-not added as a dependency; the harness package is independent of the test DSL
-and can be wrapped by a Ginkgo suite later.
+The spec layer uses Ginkgo and Gomega like llm-d-router, with the shared
+`harness` package underneath.
 
 ## Prerequisites
 
 - A cluster context with `kubectl` access and the engine Pod reachable through
   `kubectl exec`.
 - The LeaderWorkerSet controller installed cluster-wide.
-- A namespace holding the image pull secret and the model cache claim, or a
-  namespace the harness may create plus those objects.
+- A namespace holding the image pull secret and a Bound model cache claim.
+  Before applying the fixtures the harness checks both and fails immediately if
+  the secret is missing or the claim is missing or not Bound. It does not create
+  either. If the namespace was absent, the namespace created during that check
+  is removed again.
 - One node with `RANKS` GPUs, the RDMA and SR-IOV resources, and the network
   attachment named by `SRIOV_NETWORK`.
 - A vLLM image with the fault-tolerance API, and an IRO image built from this
@@ -41,7 +45,7 @@ export E2E_VLLM_IMAGE=...
 export E2E_IRO_IMAGE=...
 
 make test-e2e
-make test-e2e-focus E2E_FOCUS=TestMemberDies
+make test-e2e-focus E2E_FOCUS=transient
 ```
 
 The harness applies `artifacts/base/lws.yaml` and `artifacts/base/iro.yaml`,
@@ -53,6 +57,14 @@ To run against an existing group, set `E2E_NO_APPLY=true`. The harness then uses
 the named LeaderWorkerSet, journal and IRO Deployment without applying the
 fixtures; it still creates the namespace only when it is absent and leaves an
 existing namespace and its objects in place.
+
+`make test-e2e` runs both scenarios in one ordered suite: transient-fault
+first, then member-dies. Every scenario starts from a fresh group: `Recreate`
+deletes the engine Pod and waits until the new Pod UID is listed in the journal
+with four admitted members and no excluded members. That UID check avoids
+accepting the old journal, which can still say `serving` for a moment. After the
+suite, `EnsureFull` recreates the group if the last scenario left it shrunk.
+Set `E2E_NO_RESTORE=true` to skip that final restore.
 
 Cleanup removes the namespace when this run created it. On failure the harness
 logs the journal and the IRO Deployment log. `E2E_KEEP_CLUSTER_ON_FAILURE=true`
@@ -95,7 +107,8 @@ that predate the harness.
 | `E2E_KEEP_CLUSTER_ON_FAILURE` | `false` | keep the namespace after a failure |
 | `E2E_KEEP_NAMESPACE` | `false` | always keep the namespace |
 | `E2E_NO_APPLY` | `false` | use an existing LWS and IRO Deployment instead of applying the fixtures |
-| `E2E_FOCUS` | `.` | `go test -run` pattern |
+| `E2E_NO_RESTORE` | `false` | skip recreating a shrunk group at the end of the suite |
+| `E2E_FOCUS` | `.` | Ginkgo focus regex, e.g. `transient` |
 | `E2E_TIMEOUT` | `45m` | go test timeout |
 
 ## Scenarios

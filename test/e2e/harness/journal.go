@@ -11,12 +11,20 @@ import (
 	"strings"
 )
 
+// PodRecord is the journal's view of one engine Pod.
+type PodRecord struct {
+	Name     string `json:"name"`
+	Identity string `json:"identity"`
+	Node     string `json:"node"`
+}
+
 // Journal is the part of IRO's state ConfigMap the scenarios assert on.
 type Journal struct {
-	Phase   string            `json:"phase"`
-	Since   string            `json:"since"`
-	Reason  string            `json:"reason"`
-	Members map[string]string `json:"members"`
+	Phase   string               `json:"phase"`
+	Since   string               `json:"since"`
+	Reason  string               `json:"reason"`
+	Pods    map[string]PodRecord `json:"pods"`
+	Members map[string]string    `json:"members"`
 }
 
 // Tally counts the member states.
@@ -58,6 +66,31 @@ func (journal Journal) KeyForRank(rank int) string {
 		}
 	}
 	return ""
+}
+
+// PodListed reports whether the journal lists the Pod UID.
+func (journal Journal) PodListed(uid string) bool {
+	_, ok := journal.Pods[uid]
+	return ok
+}
+
+// MembersMatchPods reports whether every admitted member's identity belongs to
+// a Pod the journal lists.
+func (journal Journal) MembersMatchPods() bool {
+	identities := make(map[string]struct{}, len(journal.Pods))
+	for _, record := range journal.Pods {
+		identities[record.Identity] = struct{}{}
+	}
+	for _, id := range journal.Admitted() {
+		parts := strings.SplitN(id, "@", 2)
+		if len(parts) != 2 {
+			return false
+		}
+		if _, ok := identities[parts[1]]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (journal Journal) byState(state string) []string {

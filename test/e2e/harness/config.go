@@ -49,6 +49,7 @@ type Config struct {
 	KeepOnFailure bool
 	DeleteNS      bool
 	ApplyFixtures bool
+	Restore       bool
 	Kind          bool
 }
 
@@ -84,6 +85,7 @@ func FromEnv() *Config {
 		KeepOnFailure: boolEnv("E2E_KEEP_CLUSTER_ON_FAILURE"),
 		DeleteNS:      !boolEnv("E2E_KEEP_NAMESPACE"),
 		ApplyFixtures: !boolEnv("E2E_NO_APPLY"),
+		Restore:       !boolEnv("E2E_NO_RESTORE"),
 		Kind:          boolEnv("E2E_KIND"),
 	}
 	cfg.Pod = firstEnvDefault(cfg.LWSName+"-0", "E2E_POD", "POD")

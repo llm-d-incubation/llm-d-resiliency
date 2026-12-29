@@ -10,11 +10,24 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
+
+// TB is the part of testing.TB the harness uses. It accepts both *testing.T
+// and Ginkgo's GinkgoT().
+type TB interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Logf(format string, args ...any)
+	Failed() bool
+}
+
+const activePortsAnnotation = "llm-d.ai/active-ports"
 
 var placeholder = regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)\}`)
 
@@ -33,31 +46,43 @@ type Env struct {
 
 // Setup creates the namespace when needed, renders the base fixtures and
 // applies them. The caller waits for the group to serve before injecting a
-// fault. Cleanup is registered before the first apply so a partial setup still
-// leaves the cluster in a known state.
-func Setup(ctx context.Context, t *testing.T, config *Config) *Env {
-	t.Helper()
+// fault and calls Cleanup when the suite ends.
+func Setup(ctx context.Context, tb TB, config *Config) *Env {
+	tb.Helper()
 	if err := config.Validate(); err != nil {
-		t.Fatalf("e2e config: %v", err)
+		tb.Fatalf("e2e config: %v", err)
 	}
 	kube, err := NewKube(config)
 	if err != nil {
-		t.Fatalf("e2e kube client: %v", err)
+		tb.Fatalf("e2e kube client: %v", err)
 	}
 	created, err := kube.EnsureNamespace(ctx, config.Namespace)
 	if err != nil {
-		t.Fatalf("e2e namespace: %v", err)
+		tb.Fatalf("e2e namespace: %v", err)
 	}
 	env := &Env{Config: config, Kube: kube, CreatedNamespace: created}
-	t.Cleanup(func() { env.Cleanup(context.WithoutCancel(ctx), t) })
 	if !config.ApplyFixtures {
+		if created {
+			if deleteErr := kube.DeleteNamespace(ctx, config.Namespace); deleteErr != nil {
+				tb.Logf("delete missing namespace %s: %v", config.Namespace, deleteErr)
+			}
+			tb.Fatalf("e2e namespace %s does not exist", config.Namespace)
+		}
 		return env
 	}
+	if err := checkFixturePrerequisites(ctx, kube, config); err != nil {
+		if created {
+			if deleteErr := kube.DeleteNamespace(ctx, config.Namespace); deleteErr != nil {
+				tb.Logf("delete incomplete namespace %s: %v", config.Namespace, deleteErr)
+			}
+		}
+		tb.Fatalf("e2e fixtures preflight: %v", err)
+	}
 	if err := env.applyFixtures(ctx); err != nil {
-		t.Fatalf("e2e fixtures: %v", err)
+		tb.Fatalf("e2e fixtures: %v", err)
 	}
 	if err := kube.RolloutStatus(ctx, config.IRONamespace, config.IRODeployment, 5*time.Minute); err != nil {
-		t.Fatalf("e2e IRO rollout: %v", err)
+		tb.Fatalf("e2e IRO rollout: %v", err)
 	}
 	return env
 }
@@ -76,6 +101,13 @@ func (env *Env) applyFixtures(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func checkFixturePrerequisites(ctx context.Context, kube *Kube, config *Config) error {
+	if err := kube.CheckSecret(ctx, config.Namespace, config.PullSecret); err != nil {
+		return err
+	}
+	return kube.CheckPVC(ctx, config.Namespace, config.ModelCachePVC)
 }
 
 func (env *Env) templateValues() map[string]string {
@@ -101,52 +133,52 @@ func (env *Env) templateValues() map[string]string {
 // Cleanup dumps the journal and IRO logs on failure, then removes the
 // namespace if this run created it. E2E_KEEP_CLUSTER_ON_FAILURE keeps the
 // namespace on failure; E2E_KEEP_NAMESPACE always keeps it.
-func (env *Env) Cleanup(ctx context.Context, t *testing.T) {
-	t.Helper()
+func (env *Env) Cleanup(ctx context.Context, tb TB) {
+	tb.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if t.Failed() {
-		env.logFailure(ctx, t)
+	if tb.Failed() {
+		env.logFailure(ctx, tb)
 		if env.Config.KeepOnFailure {
-			t.Logf("keeping namespace %s after failure", env.Config.Namespace)
+			tb.Logf("keeping namespace %s after failure", env.Config.Namespace)
 			return
 		}
 	}
 	if env.CreatedNamespace && env.Config.DeleteNS {
 		if err := env.Kube.DeleteNamespace(ctx, env.Config.Namespace); err != nil {
-			t.Logf("delete namespace %s: %v", env.Config.Namespace, err)
+			tb.Logf("delete namespace %s: %v", env.Config.Namespace, err)
 		}
 	}
 }
 
-func (env *Env) logFailure(ctx context.Context, t *testing.T) {
-	t.Helper()
+func (env *Env) logFailure(ctx context.Context, tb TB) {
+	tb.Helper()
 	if journal, err := env.Kube.ReadJournal(ctx, env.Config.Namespace, env.Config.StateCM); err == nil {
-		t.Logf("journal at failure: phase=%s reason=%q members=%v", journal.Phase, journal.Reason, journal.Tally())
+		tb.Logf("journal at failure: phase=%s reason=%q members=%v", journal.Phase, journal.Reason, journal.Tally())
 	} else {
-		t.Logf("journal at failure: %v", err)
+		tb.Logf("journal at failure: %v", err)
 	}
 	if logs, err := env.Kube.Logs(ctx, env.Config.IRONamespace, env.Config.IRODeployment); err == nil {
-		t.Logf("IRO logs at failure:\n%s", logs)
+		tb.Logf("IRO logs at failure:\n%s", logs)
 	} else {
-		t.Logf("IRO logs at failure: %v", err)
+		tb.Logf("IRO logs at failure: %v", err)
 	}
 }
 
 // Journal reads the current journal.
-func (env *Env) Journal(t *testing.T) Journal {
-	t.Helper()
+func (env *Env) Journal(tb TB) Journal {
+	tb.Helper()
 	journal, err := env.Kube.ReadJournal(context.Background(), env.Config.Namespace, env.Config.StateCM)
 	if err != nil {
-		t.Fatalf("read journal: %v", err)
+		tb.Fatalf("read journal: %v", err)
 	}
 	return journal
 }
 
 // WaitJournal polls the journal until predicate holds, or fails with the last
 // phase, reason and member tally.
-func (env *Env) WaitJournal(t *testing.T, timeout time.Duration, predicate func(Journal) bool) Journal {
-	t.Helper()
+func (env *Env) WaitJournal(tb TB, timeout time.Duration, predicate func(Journal) bool) Journal {
+	tb.Helper()
 	var last Journal
 	err := Eventually(context.Background(), timeout, 2*time.Second, func(ctx context.Context) error {
 		journal, err := env.Kube.ReadJournal(ctx, env.Config.Namespace, env.Config.StateCM)
@@ -160,37 +192,178 @@ func (env *Env) WaitJournal(t *testing.T, timeout time.Duration, predicate func(
 		return fmt.Errorf("phase=%s reason=%q members=%v", journal.Phase, journal.Reason, journal.Tally())
 	})
 	if err != nil {
-		t.Fatalf("wait journal: %v (last phase=%s reason=%q members=%v)", err, last.Phase, last.Reason, last.Tally())
+		tb.Fatalf("wait journal: %v (last phase=%s reason=%q members=%v)", err, last.Phase, last.Reason, last.Tally())
 	}
 	return last
 }
 
 // WaitServing waits for the group to have the expected admitted members.
-func (env *Env) WaitServing(t *testing.T, ranks int) Journal {
-	t.Helper()
-	return env.WaitJournal(t, env.Config.Startup, func(journal Journal) bool {
+func (env *Env) WaitServing(tb TB, ranks int) Journal {
+	tb.Helper()
+	journal := env.WaitJournal(tb, env.Config.Startup, func(journal Journal) bool {
 		return journal.Phase == "serving" && len(journal.Admitted()) == ranks
 	})
+	env.WaitActivePorts(context.Background(), tb, journal)
+	return journal
+}
+
+// WaitActivePorts waits for IRO to write the admitted members' ports to the
+// Pod annotation. A missing get or patch permission in IRO's Role shows up here
+// instead of passing silently.
+func (env *Env) WaitActivePorts(ctx context.Context, tb TB, journal Journal) {
+	tb.Helper()
+	ports := make([]int, 0, len(journal.Admitted()))
+	for _, id := range journal.Admitted() {
+		rank, ok := rankOf(id)
+		if !ok {
+			continue
+		}
+		ports = append(ports, env.Config.APIPort+rank)
+	}
+	sort.Ints(ports)
+	expected := make([]string, 0, len(ports))
+	for _, port := range ports {
+		expected = append(expected, strconv.Itoa(port))
+	}
+	want := strings.Join(expected, ",")
+	err := Eventually(ctx, 60*time.Second, 2*time.Second, func(ctx context.Context) error {
+		pod, err := env.Kube.Pod(ctx, env.Config.Namespace, env.Config.Pod)
+		if err != nil {
+			return err
+		}
+		if got := pod.Annotations[activePortsAnnotation]; got != want {
+			return fmt.Errorf("pod %s annotation %s=%q, want %q", env.Config.Pod, activePortsAnnotation, got, want)
+		}
+		return nil
+	})
+	if err != nil {
+		tb.Fatalf("wait active ports: %v", err)
+	}
+}
+
+func rankOf(memberID string) (int, bool) {
+	if !strings.HasPrefix(memberID, "dp") {
+		return 0, false
+	}
+	rest := strings.TrimPrefix(memberID, "dp")
+	index := strings.Index(rest, "@")
+	if index < 0 {
+		return 0, false
+	}
+	rank, err := strconv.Atoi(rest[:index])
+	if err != nil {
+		return 0, false
+	}
+	return rank, true
 }
 
 // IROLogs returns the recent IRO Deployment log.
-func (env *Env) IROLogs(t *testing.T) string {
-	t.Helper()
+func (env *Env) IROLogs(tb TB) string {
+	tb.Helper()
 	logs, err := env.Kube.Logs(context.Background(), env.Config.IRONamespace, env.Config.IRODeployment)
 	if err != nil {
-		t.Fatalf("read IRO logs: %v", err)
+		tb.Fatalf("read IRO logs: %v", err)
+	}
+	if strings.TrimSpace(logs) == "" {
+		tb.Fatalf("IRO log %s/%s is empty", env.Config.IRONamespace, env.Config.IRODeployment)
 	}
 	return logs
 }
 
 // PodState reads the engine Pod state.
-func (env *Env) PodState(t *testing.T) PodState {
-	t.Helper()
+func (env *Env) PodState(tb TB) PodState {
+	tb.Helper()
 	state, err := env.Kube.PodState(context.Background(), env.Config.Namespace, env.Config.Pod, env.Config.Container)
 	if err != nil {
-		t.Fatalf("read pod state: %v", err)
+		tb.Fatalf("read pod state: %v", err)
 	}
 	return state
+}
+
+// EnsureFull reports whether the group is serving with all ranks and the
+// current Pod UID is the one the journal lists. Otherwise it recreates the Pod.
+func (env *Env) EnsureFull(ctx context.Context, tb TB) error {
+	tb.Helper()
+	fresh, err := env.fullFresh(ctx)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		return nil
+	}
+	return env.Recreate(ctx, tb)
+}
+
+// Recreate deletes the engine Pod and waits for a new Pod UID to appear in both
+// the cluster and the journal, with every rank admitted. Waiting for the UID
+// avoids accepting the old journal, which can still say serving for a moment.
+func (env *Env) Recreate(ctx context.Context, tb TB) error {
+	tb.Helper()
+	oldUID := ""
+	if pod, err := env.Kube.Pod(ctx, env.Config.Namespace, env.Config.Pod); err == nil {
+		oldUID = string(pod.UID)
+	}
+	tb.Logf("recreating group: deleting Pod %s (uid %s)", env.Config.Pod, oldUID)
+	if err := env.Kube.DeletePod(ctx, env.Config.Namespace, env.Config.Pod); err != nil {
+		return err
+	}
+	var newUID string
+	err := Eventually(ctx, env.Config.Startup, 5*time.Second, func(ctx context.Context) error {
+		pod, err := env.Kube.Pod(ctx, env.Config.Namespace, env.Config.Pod)
+		if err != nil {
+			return err
+		}
+		uid := string(pod.UID)
+		if uid == oldUID {
+			return fmt.Errorf("pod uid is still %s", uid)
+		}
+		journal, err := env.Kube.ReadJournal(ctx, env.Config.Namespace, env.Config.StateCM)
+		if err != nil {
+			return err
+		}
+		if !fullGroup(journal, env.Config.Ranks) {
+			return fmt.Errorf("phase=%s admitted=%d excluded=%d", journal.Phase,
+				len(journal.Admitted()), len(journal.Excluded()))
+		}
+		if !journal.PodListed(uid) {
+			return fmt.Errorf("journal does not list pod uid %s", uid)
+		}
+		if oldUID != "" && journal.PodListed(oldUID) {
+			return fmt.Errorf("journal still lists old pod uid %s", oldUID)
+		}
+		if !journal.MembersMatchPods() {
+			return fmt.Errorf("admitted members do not match the journal's pods")
+		}
+		newUID = uid
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	tb.Logf("fresh group serving with Pod uid %s", newUID)
+	return nil
+}
+
+func (env *Env) fullFresh(ctx context.Context) (bool, error) {
+	journal, err := env.Kube.ReadJournal(ctx, env.Config.Namespace, env.Config.StateCM)
+	if err != nil {
+		return false, err
+	}
+	if !fullGroup(journal, env.Config.Ranks) || !journal.MembersMatchPods() {
+		return false, nil
+	}
+	pod, err := env.Kube.Pod(ctx, env.Config.Namespace, env.Config.Pod)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return journal.PodListed(string(pod.UID)), nil
+}
+
+func fullGroup(journal Journal, ranks int) bool {
+	return journal.Phase == "serving" && len(journal.Admitted()) == ranks && len(journal.Excluded()) == 0
 }
 
 // Render replaces only allowlisted ${NAME} placeholders. Variables the engine
