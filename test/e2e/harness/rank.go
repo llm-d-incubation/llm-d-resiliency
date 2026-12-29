@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const statusScript = `first=$1
@@ -46,17 +47,31 @@ func (kube *Kube) RankStatus(ctx context.Context, config *Config, rank int) (str
 }
 
 // Completion sends a short completion to one rank and returns the HTTP code.
+// A transient kubectl exec failure such as an EOF on the stream is retried.
 func (kube *Kube) Completion(ctx context.Context, config *Config, rank, maxTokens int) (int, error) {
-	output, err := kube.Exec(ctx, config.Namespace, config.Pod, config.Container, completionScript,
-		strconv.Itoa(config.APIPort), strconv.Itoa(rank), config.Model, strconv.Itoa(maxTokens))
-	if err != nil {
-		return 0, err
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		output, err := kube.Exec(ctx, config.Namespace, config.Pod, config.Container, completionScript,
+			strconv.Itoa(config.APIPort), strconv.Itoa(rank), config.Model, strconv.Itoa(maxTokens))
+		if err == nil {
+			code, parseErr := strconv.Atoi(strings.TrimSpace(output))
+			if parseErr == nil {
+				return code, nil
+			}
+			lastErr = fmt.Errorf("decode rank %d completion code %q: %w", rank, output, parseErr)
+		} else {
+			lastErr = err
+		}
+		if attempt == 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
 	}
-	code, err := strconv.Atoi(strings.TrimSpace(output))
-	if err != nil {
-		return 0, fmt.Errorf("decode rank %d completion code %q: %w", rank, output, err)
-	}
-	return code, nil
+	return 0, lastErr
 }
 
 // AllCompletions sends a completion to every rank and reports the first failure.
