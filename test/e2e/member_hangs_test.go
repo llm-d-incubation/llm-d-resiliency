@@ -104,6 +104,7 @@ func runMemberHangReset(tb harness.TB, env *harness.Env, config *harness.Config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	env.WaitServing(tb, config.Ranks)
+	podBefore := env.PodState(tb)
 	if err := env.Kube.AllCompletions(ctx, config, 6); err != nil {
 		tb.Fatalf("baseline completions: %v", err)
 	}
@@ -158,5 +159,23 @@ func runMemberHangReset(tb harness.TB, env *harness.Env, config *harness.Config)
 	line := harness.LastLineContaining(logs, `"group reset requested"`)
 	if !strings.Contains(line, "reconfig_failed") || strings.Contains(line, "diagnosis_deadline") {
 		tb.Fatalf("reset reason is not reconfig_failed: %s", line)
+	}
+
+	after := env.WaitServing(tb, config.Ranks)
+	if len(after.Excluded()) != 0 {
+		tb.Fatalf("reset left excluded members: %v", after.Members)
+	}
+	podAfter := env.PodState(tb)
+	if podAfter.UID == podBefore.UID {
+		tb.Fatalf("Pod UID did not change after reset: %s", podAfter.UID)
+	}
+	if !after.PodListed(podAfter.UID) {
+		tb.Fatalf("journal does not list new Pod UID %s", podAfter.UID)
+	}
+	if !after.MembersMatchPods() {
+		tb.Fatalf("admitted members do not match the journal's Pods: %v", after.Members)
+	}
+	if err := env.Kube.AllCompletions(ctx, config, 6); err != nil {
+		tb.Fatalf("completions after reset: %v", err)
 	}
 }
