@@ -193,6 +193,11 @@ func (kube *Kube) Logs(ctx context.Context, namespace, deployment string) (strin
 	return kube.runKubectl(ctx, nil, "-n", namespace, "logs", "deployment/"+deployment, "--tail=4000")
 }
 
+// ContainerLogs returns the recent log of one container in a Pod.
+func (kube *Kube) ContainerLogs(ctx context.Context, namespace, pod, container string) (string, error) {
+	return kube.runKubectl(ctx, nil, "-n", namespace, "logs", pod, "-c", container, "--tail=10000")
+}
+
 // Exec runs a shell script inside a container and returns its stdout.
 func (kube *Kube) Exec(ctx context.Context, namespace, pod, container, script string, args ...string) (string, error) {
 	command := make([]string, 0, 11+len(args))

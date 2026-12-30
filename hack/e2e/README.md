@@ -15,7 +15,7 @@ Both files are rendered with `envsubst`; a variable with no default must be set:
 | Variable | Used by | Required | Default | Meaning |
 |---|---|---|---|---|
 | `NAMESPACE` | both | yes | | namespace of the LWS, the journal and IRO |
-| `VLLM_IMAGE` | lws | yes | | vLLM image with the fault-tolerance API |
+| `VLLM_IMAGE` | lws | yes | | vLLM image with the fault-tolerance API and `pause` (commit `31e1946` or later; older builds fall back to a completion) |
 | `IRO_IMAGE` | iro | yes | | operator image |
 | `LWS_NAME` | both | no | `dsv2lite` | LeaderWorkerSet name and Pod prefix |
 | `RANKS` | both | no | `4` | data parallel ranks, one GPU each |
@@ -73,8 +73,8 @@ LeaderWorkerSets in one namespace hold different leases.
 - One node has `RANKS` GPUs, one device from `RDMA_RESOURCE` and one from `SRIOV_RESOURCE` free.
 - The SR-IOV device plugin advertises those resources, and `SRIOV_NETWORK` names a
   network-attachment-definition in the namespace.
-- `VLLM_IMAGE` serves the fault-tolerance API (`/v1/fault_tolerance/status`); `IRO_IMAGE` is the operator built
-  from this repository.
+- `VLLM_IMAGE` serves the fault-tolerance API (`/v1/fault_tolerance/status`) and supports `pause`
+  (vllm-project/vllm#65200, commit `31e1946` or later); `IRO_IMAGE` is the operator built from this repository.
 
 ## What it creates
 

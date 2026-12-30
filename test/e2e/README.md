@@ -1,8 +1,8 @@
 # IRO end-to-end scenarios
 
-The shared harness for the fault scenarios. The first two scenarios are
-`member-dies` and `transient-fault`; the remaining failure categories move here
-next.
+The shared harness for the fault scenarios. It covers `transient-fault`,
+`member-dies`, idle `member-dies` and `member-hangs`; the remaining failure
+categories move here next.
 
 The layout follows llm-d-router's `test/e2e`:
 
@@ -12,7 +12,8 @@ test/e2e/
   artifacts/base/   LWS and IRO manifests, rendered with an allowlist
   e2e_suite_test.go
   fault_scenarios_test.go  ordered Ginkgo container
-  member_dies_test.go      scenario body
+  member_dies_test.go      loaded and idle member-dies scenarios
+  member_hangs_test.go     member-hangs retry and reset scenarios
   transient_fault_test.go  scenario body
 test/scripts/
   test-e2e.sh, e2e-common.sh
@@ -33,7 +34,9 @@ The spec layer uses Ginkgo and Gomega like llm-d-router, with the shared
   is removed again.
 - One node with `RANKS` GPUs, the RDMA and SR-IOV resources, and the network
   attachment named by `SRIOV_NETWORK`.
-- A vLLM image with the fault-tolerance API, and an IRO image built from this
+- A vLLM image with the fault-tolerance API including `pause`
+  (vllm-project/vllm#65200, commit `31e1946` or later; see
+  `docs/components/engines/vllm.md`), and an IRO image built from this
   repository.
 
 ## Run
@@ -58,13 +61,13 @@ the named LeaderWorkerSet, journal and IRO Deployment without applying the
 fixtures; it still creates the namespace only when it is absent and leaves an
 existing namespace and its objects in place.
 
-`make test-e2e` runs both scenarios in one ordered suite: transient-fault
-first, then member-dies. Every scenario starts from a fresh group: `Recreate`
-deletes the engine Pod and waits until the new Pod UID is listed in the journal
-with four admitted members and no excluded members. That UID check avoids
-accepting the old journal, which can still say `serving` for a moment. After the
-suite, `EnsureFull` recreates the group if the last scenario left it shrunk.
-Set `E2E_NO_RESTORE=true` to skip that final restore.
+`make test-e2e` runs all scenarios in one ordered suite. Every scenario starts
+from a fresh group: `Recreate` deletes the engine Pod and waits until the new
+Pod UID is listed in the journal with four admitted members and no excluded
+members. That UID check avoids accepting the old journal, which can still say
+`serving` for a moment. After the suite, `EnsureFull` recreates the group if the
+last scenario left it shrunk or reset. Set `E2E_NO_RESTORE=true` to skip that
+final restore.
 
 Cleanup removes the namespace when this run created it. On failure the harness
 logs the journal and the IRO Deployment log. `E2E_KEEP_CLUSTER_ON_FAILURE=true`
@@ -91,7 +94,7 @@ that predate the harness.
 | `E2E_STATE_CM` / `STATE_CM` | `<LWS_NAME>-ft-state` | journal ConfigMap |
 | `E2E_IRO_DEPLOYMENT` / `IRO_DEPLOY` | `iro` | IRO Deployment |
 | `E2E_IRO_NAMESPACE` / `IRO_NAMESPACE` | `E2E_NAMESPACE` | IRO namespace |
-| `E2E_VLLM_IMAGE` / `VLLM_IMAGE` | required | vLLM image with the FT API |
+| `E2E_VLLM_IMAGE` / `VLLM_IMAGE` | required | vLLM image with the FT API including `pause` |
 | `E2E_IRO_IMAGE` / `IRO_IMAGE` | required | operator image |
 | `E2E_IMAGE_PULL_SECRET` / `IMAGE_PULL_SECRET` | `ghcr-pull-secret` | pull secret |
 | `E2E_MODEL_CACHE_PVC` / `MODEL_CACHE_PVC` | `model-cache-pvc` | model cache claim |
@@ -103,30 +106,45 @@ that predate the harness.
 | `E2E_KILL_DELAY` / `KILL_DELAY` | `6` | seconds between load and fault |
 | `E2E_STARTUP_TIMEOUT` / `STARTUP_TIMEOUT` | `1800` | seconds to wait for the group to serve |
 | `E2E_RECOVERY_TIMEOUT` / `RECOVERY_TIMEOUT` | `300` | seconds to wait for recovery |
-| `E2E_PAUSE_TIMEOUT` / `PAUSE_TIMEOUT` | `120` | seconds to wait for the transient fault |
+| `E2E_PAUSE_TIMEOUT` / `PAUSE_TIMEOUT` | `120` | seconds to wait for a stalled rank's fault to appear |
 | `E2E_KEEP_CLUSTER_ON_FAILURE` | `false` | keep the namespace after a failure |
 | `E2E_KEEP_NAMESPACE` | `false` | always keep the namespace |
 | `E2E_NO_APPLY` | `false` | use an existing LWS and IRO Deployment instead of applying the fixtures |
-| `E2E_NO_RESTORE` | `false` | skip recreating a shrunk group at the end of the suite |
+| `E2E_NO_RESTORE` | `false` | skip recreating the group at the end of the suite |
 | `E2E_FOCUS` | `.` | Ginkgo focus regex, e.g. `transient` |
-| `E2E_TIMEOUT` | `45m` | go test timeout |
+| `E2E_TIMEOUT` | `90m` | go test timeout |
 
 ## Scenarios
 
-`TestMemberDies` kills rank 2's EngineCore while every rank has a long
+The transient-fault scenario SIGSTOPs rank 3's EngineCore. The peers report a
+fault, the journal enters `recovering` with no excluded member, the rank resumes,
+and IRO sends one retry reconfig with nothing removed or added. The same members
+serve afterward, the Pod is untouched, and no group reset is requested.
+
+The member-dies scenario kills rank 2's EngineCore while every rank has a long
 completion in flight. It asserts one reconfig that removes the dead member,
 survivors serving, the dead member excluded, the same Pod UID and restart count,
 and no group reset.
 
-`TestTransientFault` SIGSTOPs rank 3's EngineCore. The peers report a fault,
-the journal enters `recovering` with no excluded member, the rank resumes, and
-IRO sends one retry reconfig with nothing removed or added. The same members
-serve afterward, the Pod is untouched, and no group reset is requested.
+The idle member-dies scenario kills rank 2's EngineCore with no completion in
+flight. The engine logs must show `FaultTolerancePause` on the survivors, which
+proves the driver paused them instead of falling back to a completion. It
+asserts one `scale_down` reconfig, the survivors serving, the dead member
+excluded, the same Pod UID and restart count, and no group reset.
+
+The member-hangs retry scenario SIGSTOPs rank 3's EngineCore while load runs and
+resumes it once its peers report the fault. IRO sends one retry reconfig with
+nothing removed or added, the same members serve, the Pod is untouched, and no
+group reset is requested.
+
+The member-hangs reset scenario SIGSTOPs rank 3's EngineCore and leaves it
+stopped. No member is excluded while the journal is `recovering`; the reconfig
+fails and IRO resets the group with reason `reconfig_failed`.
 
 ## Fixtures
 
 `artifacts/base/lws.yaml` and `artifacts/base/iro.yaml` are the deployment used
-by both scenarios. They are rendered with an allowlist so variables owned by the
+by all scenarios. They are rendered with an allowlist so variables owned by the
 engine command, such as `${LWS_LEADER_ADDRESS}` and `${i}`, reach the container
 shell unchanged.
 

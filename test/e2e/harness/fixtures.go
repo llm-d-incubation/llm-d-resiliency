@@ -270,6 +270,19 @@ func (env *Env) IROLogs(tb TB) string {
 	return logs
 }
 
+// EngineLogs returns the recent log of the engine container.
+func (env *Env) EngineLogs(tb TB) string {
+	tb.Helper()
+	logs, err := env.Kube.ContainerLogs(context.Background(), env.Config.Namespace, env.Config.Pod, env.Config.Container)
+	if err != nil {
+		tb.Fatalf("read engine logs: %v", err)
+	}
+	if strings.TrimSpace(logs) == "" {
+		tb.Fatalf("engine log %s/%s is empty", env.Config.Namespace, env.Config.Pod)
+	}
+	return logs
+}
+
 // PodState reads the engine Pod state.
 func (env *Env) PodState(tb TB) PodState {
 	tb.Helper()
