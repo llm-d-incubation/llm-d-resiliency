@@ -127,10 +127,11 @@ survivors serving, the dead member excluded, the same Pod UID and restart count,
 and no group reset.
 
 The idle member-dies scenario kills rank 2's EngineCore with no completion in
-flight. The engine logs must show `FaultTolerancePause` on the survivors, which
-proves the driver paused them instead of falling back to a completion. It
-asserts one `scale_down` reconfig, the survivors serving, the dead member
-excluded, the same Pod UID and restart count, and no group reset.
+flight. The engine logs must show one `Busy loop raised FaultTolerancePause` line
+per survivor, which proves the driver paused every survivor instead of falling
+back to a completion. It asserts one `scale_down` reconfig, the survivors
+serving, the dead member excluded, the same Pod UID and restart count, and no
+group reset.
 
 The member-hangs reset scenario SIGSTOPs rank 3's EngineCore and leaves it
 stopped. No member is excluded while the journal is `recovering`; the reconfig

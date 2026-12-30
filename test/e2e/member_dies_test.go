@@ -150,10 +150,11 @@ func runIdleMemberDies(tb harness.TB, env *harness.Env, config *harness.Config) 
 	}
 
 	engineLogs := env.EngineLogs(tb)
-	if harness.CountMarker(engineLogs, "FaultTolerancePause") ==
-		harness.CountMarker(engineLogsBefore, "FaultTolerancePause") {
-		tb.Fatalf("engine logs show no FaultTolerancePause; E2E_VLLM_IMAGE must include vllm-project/vllm#65200 " +
-			"(commit 31e1946 or later)")
+	pauses := harness.CountMarker(engineLogs, "Busy loop raised FaultTolerancePause") -
+		harness.CountMarker(engineLogsBefore, "Busy loop raised FaultTolerancePause")
+	if pauses != config.Ranks-1 {
+		tb.Fatalf("engine logs show %d paused survivors, want %d; E2E_VLLM_IMAGE must include "+
+			"vllm-project/vllm#65200 (commit 31e1946 or later)", pauses, config.Ranks-1)
 	}
 
 	podAfter := env.PodState(tb)
