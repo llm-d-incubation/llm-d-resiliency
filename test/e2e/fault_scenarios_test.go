@@ -50,17 +50,30 @@ var _ = Describe("IRO fault recovery", Ordered, func() {
 	})
 
 	It("recovers from a transient fault with one retry", func() {
-		DeferCleanup(func() {
-			resumeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if output, err := env.Kube.ResumeRank(resumeCtx, config, 3); err != nil {
-				GinkgoWriter.Printf("resume rank 3 after transient spec: %v: %s\n", err, output)
-			}
-		})
+		resumeRankAfterSpec(env, config, 3)
 		runTransientFault(GinkgoT(), env, config)
 	})
 
 	It("removes a dead member with one reconfig", func() {
 		runMemberDies(GinkgoT(), env, config)
 	})
+
+	It("removes an idle dead member using pause", func() {
+		runIdleMemberDies(GinkgoT(), env, config)
+	})
+
+	It("resets the group when a member hang never clears", func() {
+		resumeRankAfterSpec(env, config, 3)
+		runMemberHangReset(GinkgoT(), env, config)
+	})
 })
+
+func resumeRankAfterSpec(env *harness.Env, config *harness.Config, rank int) {
+	DeferCleanup(func() {
+		resumeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if output, err := env.Kube.ResumeRank(resumeCtx, config, rank); err != nil {
+			GinkgoWriter.Printf("resume rank %d after spec: %v: %s\n", rank, err, output)
+		}
+	})
+}
