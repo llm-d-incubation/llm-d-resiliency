@@ -11,7 +11,7 @@
 # Values that depend on the cluster are substituted from the environment:
 #
 #   NAMESPACE          namespace of the LWS and the journal (required)
-#   VLLM_IMAGE         fault-tolerance vLLM image (required)
+#   VLLM_IMAGE         fault-tolerance vLLM image, v0.35.0 or later (required)
 #   LWS_NAME           LeaderWorkerSet and Pod prefix (dsv2lite)
 #   RANKS              data parallel ranks, one GPU each (4)
 #   API_PORT           first rank's HTTP port; rank i listens on API_PORT + i (8000)
@@ -152,7 +152,7 @@ spec:
               -Wl,--version-script=/tmp/ahfix.map || exit 1
             export LD_PRELOAD=/tmp/ahfix.so
             # One download shared by every rank instead of one per rank.
-            python -c "from huggingface_hub import snapshot_download; snapshot_download('${MODEL}')"
+            python3 -c "from huggingface_hub import snapshot_download; snapshot_download('${MODEL}')"
             # The data parallel step waits on a CPU gloo all-reduce that has no
             # timeout by default. A survivor whose peer died inside the
             # collective then waits indefinitely and never reports the fault,
@@ -164,6 +164,7 @@ spec:
                 --port $(( ${API_PORT} + r )) \
                 --trust-remote-code \
                 --enable-fault-tolerance \
+                --fault-tolerance-config '{"request_failure_policy": "recompute"}' \
                 --data-parallel-external-lb \
                 --tensor-parallel-size 1 \
                 --data-parallel-size ${RANKS} \

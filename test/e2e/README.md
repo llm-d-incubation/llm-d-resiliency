@@ -91,7 +91,7 @@ that predate the harness.
 | `E2E_STATE_CM` / `STATE_CM` | `<LWS_NAME>-ft-state` | journal ConfigMap |
 | `E2E_IRO_DEPLOYMENT` / `IRO_DEPLOY` | `iro` | IRO Deployment |
 | `E2E_IRO_NAMESPACE` / `IRO_NAMESPACE` | `E2E_NAMESPACE` | IRO namespace |
-| `E2E_VLLM_IMAGE` / `VLLM_IMAGE` | required | vLLM image with the FT API |
+| `E2E_VLLM_IMAGE` / `VLLM_IMAGE` | required | vLLM image with the FT API, v0.35.0 or later |
 | `E2E_IRO_IMAGE` / `IRO_IMAGE` | required | operator image |
 | `E2E_IMAGE_PULL_SECRET` / `IMAGE_PULL_SECRET` | `ghcr-pull-secret` | pull secret |
 | `E2E_MODEL_CACHE_PVC` / `MODEL_CACHE_PVC` | `model-cache-pvc` | model cache claim |
