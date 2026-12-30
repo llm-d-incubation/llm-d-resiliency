@@ -5,37 +5,76 @@
 package telemetry
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/controller/enginefault"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
 
-// Recorder writes one log line per event. Metrics, Events and incident history come with #25 and #30.
+// Recorder writes one log line per event and reports the phase and the members as gauges.
+// The other metrics, Events and incident history come with #25 and #30.
 type Recorder struct {
-	log   logr.Logger
-	stale time.Duration
-	mu    sync.Mutex
-	last  time.Time
+	log     logr.Logger
+	stale   time.Duration
+	phase   *prometheus.GaugeVec
+	members *prometheus.GaugeVec
+	mu      sync.Mutex
+	last    time.Time
 }
 
 var _ enginefault.Recorder = (*Recorder)(nil)
 
 func New(log logr.Logger, stale time.Duration) *Recorder {
-	return &Recorder{log: log, stale: stale}
+	return &Recorder{
+		log: log, stale: stale,
+		phase: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "llm_d_iro_phase", Help: "1 for the current phase of the engine group, 0 for the others.",
+		}, []string{"phase"}),
+		members: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "llm_d_iro_members", Help: "Engine group members by state.",
+		}, []string{"state"}),
+	}
+}
+
+// Register exposes the metrics of one engine group, named <namespace>/<workload name>.
+func (rec *Recorder) Register(registry prometheus.Registerer, group string) error {
+	registry = prometheus.WrapRegistererWith(prometheus.Labels{"group": group}, registry)
+	return errors.Join(registry.Register(rec.phase), registry.Register(rec.members))
 }
 
 func (rec *Recorder) Stepped(record *enginefault.Record, err error) {
 	rec.mu.Lock()
 	rec.last = time.Now()
 	rec.mu.Unlock()
+	rec.setGauges(record)
 	if err != nil {
 		rec.log.Error(err, "step failed", "phase", record.Phase, "reason", record.Reason)
+	}
+}
+
+func (rec *Recorder) setGauges(record *enginefault.Record) {
+	for _, phase := range []enginefault.Phase{enginefault.Starting, enginefault.Serving, enginefault.Recovering} {
+		value := 0.0
+		if phase == record.Phase {
+			value = 1
+		}
+		rec.phase.WithLabelValues(string(phase)).Set(value)
+	}
+	counts := map[enginefault.MemberState]int{
+		enginefault.Candidate: 0, enginefault.Admitted: 0, enginefault.Excluded: 0, enginefault.Rejected: 0,
+	}
+	for _, state := range record.Members {
+		counts[state]++
+	}
+	for state, count := range counts {
+		rec.members.WithLabelValues(string(state)).Set(float64(count))
 	}
 }
 
