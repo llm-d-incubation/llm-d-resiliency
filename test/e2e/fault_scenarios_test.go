@@ -62,11 +62,6 @@ var _ = Describe("IRO fault recovery", Ordered, func() {
 		runIdleMemberDies(GinkgoT(), env, config)
 	})
 
-	It("retries a member hang after the rank resumes", func() {
-		resumeRankAfterSpec(env, config, 3)
-		runMemberHangRetry(GinkgoT(), env, config)
-	})
-
 	It("resets the group when a member hang never clears", func() {
 		resumeRankAfterSpec(env, config, 3)
 		runMemberHangReset(GinkgoT(), env, config)

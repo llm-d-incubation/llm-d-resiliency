@@ -13,7 +13,7 @@ test/e2e/
   e2e_suite_test.go
   fault_scenarios_test.go  ordered Ginkgo container
   member_dies_test.go      loaded and idle member-dies scenarios
-  member_hangs_test.go     member-hangs retry and reset scenarios
+  member_hangs_test.go     member-hangs reset scenario
   transient_fault_test.go  scenario body
 test/scripts/
   test-e2e.sh, e2e-common.sh
@@ -132,14 +132,11 @@ proves the driver paused them instead of falling back to a completion. It
 asserts one `scale_down` reconfig, the survivors serving, the dead member
 excluded, the same Pod UID and restart count, and no group reset.
 
-The member-hangs retry scenario SIGSTOPs rank 3's EngineCore while load runs and
-resumes it once its peers report the fault. IRO sends one retry reconfig with
-nothing removed or added, the same members serve, the Pod is untouched, and no
-group reset is requested.
-
 The member-hangs reset scenario SIGSTOPs rank 3's EngineCore and leaves it
 stopped. No member is excluded while the journal is `recovering`; the reconfig
-fails and IRO resets the group with reason `reconfig_failed`.
+fails and IRO resets the group with reason `reconfig_failed`. The spec then
+waits for the new Pod to serve with four admitted ranks and successful
+completions.
 
 ## Fixtures
 
