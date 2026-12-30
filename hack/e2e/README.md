@@ -15,7 +15,7 @@ Both files are rendered with `envsubst`; a variable with no default must be set:
 | Variable | Used by | Required | Default | Meaning |
 |---|---|---|---|---|
 | `NAMESPACE` | both | yes | | namespace of the LWS, the journal and IRO |
-| `VLLM_IMAGE` | lws | yes | | vLLM image with the fault-tolerance API |
+| `VLLM_IMAGE` | lws | yes | | vLLM image with the fault-tolerance API, v0.35.0 or later |
 | `IRO_IMAGE` | iro | yes | | operator image |
 | `LWS_NAME` | both | no | `dsv2lite` | LeaderWorkerSet name and Pod prefix |
 | `RANKS` | both | no | `4` | data parallel ranks, one GPU each |

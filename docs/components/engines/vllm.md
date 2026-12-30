@@ -124,6 +124,13 @@ The server certificate must cover the Pod IP used by IRO.
 - `engine_recovery_timeout_sec` must leave room for detection plus IRO's diagnosis deadline, and for the
   pause, the reconfig and IRO's apply deadline. Keep `--vllm-pause-timeout` and `--ft-apply-timeout` below it,
   and `--vllm-pause-timeout` shorter than `--ft-apply-timeout`; IRO rejects startup otherwise.
+- To keep requests on the surviving ranks through a recovery, add
+  `--fault-tolerance-config '{"request_failure_policy": "recompute"}'` next to `--enable-fault-tolerance`
+  (vLLM v0.35.0 or later). They are requeued and continue after the `retry` or `scale_down`. The default,
+  `fail`, aborts them, and a client can see that as HTTP 200 with `finish_reason="abort"`. Requests on the
+  dead rank are lost either way and need a retry from the client or gateway.
+  The requeued requests also keep the queue full, so with long generations `Verify` can time out behind them
+  and reset the group ([#146](https://github.com/llm-d-incubation/llm-d-resiliency/issues/146)).
 - The EPP integration needs `vllm:engine_healthy` on each per-rank API server (vLLM PR #55915). The pinned
   e2e image does not expose it, and the EPP fails closed without it. See [routing](../routing.md).
 - The `pause` stage is in vLLM commit `31e1946` (vllm-project/vllm#65200). A build without it answers `pause`
