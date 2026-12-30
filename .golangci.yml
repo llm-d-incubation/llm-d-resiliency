@@ -101,6 +101,10 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # promlinter reads the d in the llm_d prefix as days.
+      - linters: [promlinter]
+        text: metric names should not contain abbreviated units
     paths:
       - third_party$
       - builtin$

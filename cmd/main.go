@@ -11,6 +11,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/controller/enginefault"
@@ -41,9 +42,10 @@ func main() {
 			"Enabling this will ensure only one active controller manager.")
 	flag.StringVar(&leaderElectionID, "leader-election-id", "llm-d-resiliency-operator-leader",
 		"Lease name for leader election; give each manager in a namespace its own.")
+	lwsOptions := &lws.Options{}
 	engineFT := enginefault.Options{
 		Engines:   map[string]enginefault.EngineFactory{"vllm": &vllm.Options{}},
-		Workloads: map[string]enginefault.WorkloadFactory{"lws": &lws.Options{}},
+		Workloads: map[string]enginefault.WorkloadFactory{"lws": lwsOptions},
 	}
 	engineFT.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -78,6 +80,9 @@ func main() {
 	}
 	ready := healthz.Ping
 	if engineFT.Enabled {
+		if err := recorder.Register(metrics.Registry, lwsOptions.Namespace+"/"+lwsOptions.Name); err != nil {
+			klog.Fatalf("unable to register metrics: %v", err)
+		}
 		ready = func(*http.Request) error { return recorder.Ready() }
 	}
 	if err := mgr.AddReadyzCheck("readyz", ready); err != nil {
