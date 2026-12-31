@@ -1,0 +1,55 @@
+{
+  "title": "vLLM recovers D0 on three ranks",
+  "pods": [
+    {"name": "ds-decode-0", "uid": "pod-a7", "members": {"rank 0": "serving"}},
+    {"name": "ds-decode-0-1", "uid": "pod-b1", "members": {"rank 1": "serving"}},
+    {"name": "ds-decode-0-2", "uid": "pod-c2", "members": {"rank 2": "serving"}},
+    {"name": "ds-decode-0-3", "uid": "pod-d3", "members": {"rank 3": "serving"}}
+  ],
+  "steps": [
+    {
+      "title": "D0 serves on four ranks",
+      "note": "The four Pods below belong to D0. D1 has a separate checkpoint under its own leader UID.",
+      "decision": "Keep the verified serving port advertised on each admitted Pod."
+    },
+    {
+      "title": "Rank 3 stops answering",
+      "note": "An API timeout starts diagnosis. A picker can still select a failing endpoint before its failure threshold or when every candidate fails.",
+      "pods": {"ds-decode-0-3": {"rank 3": "unknown"}},
+      "decision": "Preserve membership. Ask the plugin for another observation."
+    },
+    {
+      "title": "The same worker is confirmed terminal",
+      "note": "Two terminal observations of pod-d3 span the confirmation window. All survivors are already waiting for recovery.",
+      "pods": {
+        "ds-decode-0": {"rank 0": "paused"},
+        "ds-decode-0-1": {"rank 1": "paused"},
+        "ds-decode-0-2": {"rank 2": "paused"},
+        "ds-decode-0-3": {"rank 3": "dead"}
+      },
+      "decision": "Save a command for slot 3. Recheck the plan and live authority before authorizing dispatch."
+    },
+    {
+      "title": "Survivors accept scale_down",
+      "note": "The driver sends one request ID with removed_dp_ranks [3] to ranks 0 through 2. HTTP 202 leaves the outcome open.",
+      "decision": "Keep the issued command across elections. Missing request fields do not authorize a resend."
+    },
+    {
+      "title": "D0 passes verification at reduced capacity",
+      "note": "Under one FT writer, every original survivor moves from waiting to healthy and passes generation. The healthy status can clear the request ID.",
+      "pods": {
+        "ds-decode-0": {"rank 0": "serving"},
+        "ds-decode-0-1": {"rank 1": "serving"},
+        "ds-decode-0-2": {"rank 2": "serving"},
+        "ds-decode-0-3": {"rank 3": "excluded"}
+      },
+      "decision": "Record reduced membership. Set the excluded Pod's active-ports to the empty string and check the survivors' ports."
+    },
+    {
+      "title": "LWS supplies a different Pod in slot 3",
+      "note": "The workload owner replaces the Pod. The new process has no verified join with this group.",
+      "pods": {"ds-decode-0-3": {"uid": "pod-e4", "rank 3": "starting"}},
+      "decision": "Leave the new Pod unadvertised. The required survivor command must precede replacement startup."
+    }
+  ]
+}

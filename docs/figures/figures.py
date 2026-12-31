@@ -271,6 +271,73 @@ def architecture():
     s.save("architecture.svg")
 
 
+def lws_enginegroups():
+    s = Svg(1000, 440, "Namespace serving", "One elected manager watches every enrolled LWS in this namespace.")
+    s.box(32, 94, 224, 78, "ConfigMap iro-config", ["Confirmation and growth limits"], tone="grey")
+    s.box(368, 94, 234, 78, "IRO Deployment", ["Queue by LWS name", "Checkpoint by leader UID"], tone="blue")
+    s.box(
+        718,
+        94,
+        250,
+        78,
+        "Engine plugin",
+        ["Observer, Planner, Verifier", "Optional ActionExecutor"],
+        tone="green",
+    )
+    s.arrow([(256, 133), (368, 133)], C["grey"], "settings", (312, 124))
+    s.arrow([(602, 133), (718, 133)], C["green"], "read and act", (660, 124))
+    s.arrow([(446, 222), (446, 172)], C["grey"], "watch", (432, 201), anchor="end")
+    s.arrow([(524, 172), (524, 198), (843, 198), (843, 222)], C["blue"], "write status", (678, 190))
+    s.box(32, 278, 224, 102, "DisaggregatedSet", ["deepseek", "Two roles"], tone="grey")
+    s.line(256, 329, 309, 329, C["grey"])
+    s.rect(368, 222, 234, 194, C["grey"], C["grey_bg"])
+    s.rect(718, 222, 250, 194, C["blue"], C["blue_bg"])
+    s.text(382, 248, "LeaderWorkerSets", 15, bold=True)
+    s.text(732, 248, "LWSRecoveries", 15, C["blue"], bold=True)
+    for y, role, mode, entries in (
+        (262, "prefill", "Observe", "P0"),
+        (338, "decode", "Recover", "D0 and D1"),
+    ):
+        mid = y + 29
+        s.arrow([(309, 329), (309, mid), (368, mid)], C["grey"], "owns", (338, mid - 9))
+        s.box(381, y, 208, 60, f"ds-{role}", [f"Runs {entries}"], tone="grey", fill="#ffffff")
+        s.arrow([(602, mid), (718, mid)], C["grey"], "owns", (660, mid - 9))
+        s.box(731, y, 224, 60, f"ds-{role}  ({mode})", [f"Tracks {entries} in status"], tone="blue", fill="#ffffff")
+    s.save("lws-enginegroups.svg")
+
+
+def lws_recovery():
+    s = Svg(
+        1000,
+        455,
+        "Who can change a replica?",
+        "The manager saves intent before an effect. The picker learns about membership and health independently.",
+    )
+    s.box(32, 96, 235, 84, "LWSRecovery status", ["One row per leader UID", "Roster, action and plugin state"])
+    s.box(382, 96, 236, 84, "Controller", ["Confirm and authorize", "Enforce disruption limits"], tone="blue")
+    s.box(
+        732,
+        96,
+        236,
+        84,
+        "Engine plugin",
+        ["Observer, Planner, Verifier", "Optional ActionExecutor"],
+        tone="green",
+    )
+    s.arrow([(382, 138), (267, 138)], C["blue"], "save", (324, 127))
+    s.arrow([(618, 138), (732, 138)], C["green"], "invoke", (675, 127))
+    s.box(382, 240, 236, 76, "LWS operations", ["Check live Pod identity", "Patch ports or request eviction"])
+    s.arrow([(500, 180), (500, 240)], C["blue"], "authorized effect", (512, 214), anchor="start")
+    s.box(32, 240, 235, 76, "Kubernetes", ["LWS owns Pod lifecycle", "Pod carries active-ports"])
+    s.arrow([(382, 278), (267, 278)], C["grey"], "API", (324, 267))
+    s.box(732, 240, 236, 76, "Inference engine", ["Admit requests", "Recover distributed state"], tone="green")
+    s.arrow([(850, 180), (850, 240)], C["green"], "native API", (862, 214), anchor="start")
+    s.box(382, 354, 236, 72, "Endpoint picker", ["Select eligible endpoints"], tone="purple", center=True)
+    s.arrow([(150, 316), (150, 390), (382, 390)], C["purple"], "advertised ports", (266, 380))
+    s.arrow([(850, 316), (850, 390), (618, 390)], C["purple"], "native health", (734, 380))
+    s.save("lws-recovery.svg")
+
+
 def step():
     sequence(
         "controller-step.svg",
@@ -635,6 +702,8 @@ def engine():
 if __name__ == "__main__":
     for draw in (
         architecture,
+        lws_enginegroups,
+        lws_recovery,
         step,
         recovery_sequence,
         recovery_timeline,
