@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iro
+spec:
+  template:
+    spec:
+      containers:
+        - name: manager
+          args:
+            - --leader-elect
+            - --leader-election-id=iro-recovery
+            - --recovery-namespace=$(NAMESPACE)
+            - --metrics-bind-address=0
+            - --enable-live-resize
+            - --vllm-api-key-file=/auth/engine/token
+          volumeMounts:
+            - name: engine-key
+              mountPath: /auth/engine
+              readOnly: true
+      volumes:
+        - name: engine-key
+          secret:
+            secretName: iro-engine-key

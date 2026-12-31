@@ -1,0 +1,52 @@
+# This profile assumes a NetworkPolicy-capable CNI with TCP endPort support.
+# Adapt the gateway selector, the engine port and API/DNS ports to the namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iro-manager-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: iro
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 6443}
+    - to:
+        - podSelector:
+            matchLabels:
+              iro.llm-d.ai/network: engine
+      ports:
+        - {protocol: TCP, port: 8000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iro-engine-ingress
+spec:
+  podSelector:
+    matchLabels:
+      iro.llm-d.ai/network: engine
+  policyTypes: [Ingress]
+  ingress:
+    # The gateway forwards requests and the picker scrapes metrics.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iro
+        - podSelector:
+            matchLabels:
+              iro.llm-d.ai/gateway: "true"
+      ports:
+        - {protocol: TCP, port: 8000}
+    # Rank rendezvous and distributed transports use dynamic peer ports.
+    - from:
+        - podSelector:
+            matchLabels:
+              iro.llm-d.ai/network: engine
+      ports:
+        - {protocol: TCP, port: 1, endPort: 7999}
+        - {protocol: TCP, port: 8001, endPort: 65535}

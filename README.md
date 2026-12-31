@@ -20,6 +20,11 @@ full capacity. It restarts the whole group only when nothing else can work.
 > [design doc (WIP)](https://docs.google.com/document/d/1q4V2CcWMSrufy5LJE_Fv49kwCoFoPSTrBrrayzNxRqY/edit?usp=sharing),
 > [llm-d](https://github.com/llm-d/llm-d).
 
+The [LWSRecovery draft](deploy/enginegroups/README.md) runs one elected controller per namespace.
+It maintains one LWSRecovery per enrolled LeaderWorkerSet. Each LWS selects a recovery plugin with
+`iro.llm-d.ai/engine`. The draft supports vLLM shrink and can verify an experimental SGLang worker
+rejoin. It leaves unsupported changes on hold. The recovery cycle below describes the default controller.
+
 ## How it works
 
 <p align="center">
